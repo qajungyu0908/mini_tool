@@ -1,0 +1,117 @@
+# Mini Tool：前台 API 併發註冊
+
+獨立的 Python 3.12／PySide6 桌面工具。所有程式碼與環境設定都在本工具目錄內。
+
+雙擊 `啟動工具.command`，選擇 SIT／QAT、郵箱／手機，輸入 **1～1000** 筆後按「開始註冊」。程式透過前台 API 註冊，使用 `concurrent.futures.ThreadPoolExecutor(max_workers=10)`，同時最多執行 10 筆。
+
+## 本地設定
+
+只讀取工具目錄的 `.env.sit` 或 `.env.qat`，兩個環境彼此獨立。既有本地設定保留不變。新安裝可依 `.env.example` 建立設定檔，至少填入 REGISTER_PASSWORD。
+
+可選設定 FRONT_BASE_URL、ADMIN_BASE_URL、REGISTER_EMAIL_DOMAIN、REGISTER_COUNTRY_CODE、REGISTER_INVITATION_CODE、REGISTER_TRADE_PASSWORD。主機留空時使用環境內建網址。國碼由 `/uc/country-list` 對應為前台要求的 countryEnName。
+
+若目前環境要求註冊驗證碼，才需要 ADMIN_USERNAME、ADMIN_PASSWORD（以及視環境需求填入 ADMIN_GOOGLE_CODE、ADMIN_CAPTCHA）。後台帳號需具備讀取驗證碼及驗證設定的權限。不要求驗證碼時，不會登入後台。
+
+## API 與併發行為
+
+- 郵箱：`POST /uc/register/email`；手機：`POST /uc/register/phone`。
+- 每筆使用自己的 requests Session 與 CSRF Cookie，不共用可變的 HTTP Session。
+- 前台註冊送出 password、verifyCode、promotion、tradePassword，以及 email 或 phoneNumber／countryEnName。
+- 若啟用驗證碼，透過 `/uc/verify-code/email` 或 `/uc/verify-code/phone` 發碼，再讀取本次隨機帳號的後台驗證碼。發碼保留至少 10 秒間隔；等待驗證碼和註冊可併發。工具不變更後台驗證開關或角色權限。
+- 最多保持 10 筆待完成工作，不會一次排入 1000 筆。當一筆完成後才補入下一筆。
+- 帳號在本批次內保持唯一；結果依完成順序顯示，序號代表原始派送順序。
+- CSV 由單一協調執行緒寫入，介面事件輸出使用共用鎖，避免併發互相覆寫或訊息交錯。
+- 註冊和發碼 POST 不自動重試，避免未知結果重複送出。
+
+## 結果與停止
+
+結果逐筆寫入 `results/` 的 CSV，包含帳號及密碼，建立時檔案權限為 0600。結果表格會顯示註冊帳號與密碼，郵箱及手機註冊皆適用。
+
+發生錯誤時標記「待確認」，停止派送新工作，並等已執行中的其他工作結束及寫入結果。若送出註冊後逾時，帳號可能已建立，請先核對。已執行中的其他註冊仍可能成功，因此失敗後不一定立即停止所有結果。
+
+「停止後續註冊」同樣停止派送新工作，最多等待 10 筆已派送工作完成（包含發碼冷卻及網路等待），不撤銷已建立帳號。執行中關閉視窗也採相同方式，停止後可再次關閉。避免與其他使用相同後台帳號的工作同時執行，以免登入互相失效。
+
+## 程式結構
+
+- `main.py`：PySide6 介面、數量限制、完成數與執行中數量。
+- `worker.py`：10 執行緒工作池、有界派送、停止控制與 CSV 寫入。
+- `mini_core/registration.py`：直接呼叫前台註冊 API。
+- `mini_core/admin_client.py`、`api_endpoints.py`：驗證碼所需的後台 API。
+- `mini_core/settings.py`：本地環境設定。
+- `mini_core/http.py`、`rate_limit.py`：requests Session／CSRF 及發碼間隔。
+
+不需要 Playwright、Chromium 或 JYS_e2e 專案。
+
+## 安裝與移動
+
+可將整個工具目錄複製到其他位置。使用原始碼時，跨電腦請略過 `.venv/`、`__pycache__/` 與 `.runtime/`，在目的電腦重新安裝 Python 相依套件。免安裝 Python 的 `.app` 請見下方 macOS 分享版。
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python main.py
+```
+
+離線測試（使用本機模擬 HTTP API，不建立真實帳號）：
+
+```sh
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
+```
+
+參考：[ThreadPoolExecutor](https://docs.python.org/3/library/concurrent.futures.html#concurrent.futures.ThreadPoolExecutor)、[Requests Session](https://requests.readthedocs.io/en/latest/user/advanced/#session-objects)。
+
+## 充值驗證
+
+介面「執行功能」新增兩種選擇：
+
+1. **指定帳號充值**：選擇環境及郵箱／手機登入，輸入帳號與密碼；手機另填國碼（預設讀取目前環境的設定，不含在號碼內）。先登入並核對會員身分，再建立一筆充值單。
+2. **新建帳號後充值**：選擇郵箱或手機，輸入 1～1000 個新建帳號數量；最多 10 個帳號併發執行；每個帳號內依序完成註冊、登入、建立一筆充值單、審核與入帳驗證。充值金額是每個帳號各自的金額，留空每筆預設 100 USDT。
+
+依 JYS_e2e 的充值成功情境，使用已啟用的 QUICK_DEPOSIT 人工入款渠道、USDT (TRC20)、TxId 1、空白憑證。充值金額可在介面自行輸入，留空預設 100 USDT，需大於 0、不超過 999999，且最多 8 位小數；兩種充值模式皆適用。這是測試環境的人工入款驗證，流程包含提交充值單、後台通過充值審核，以及確認餘額入帳；不發送鏈上轉帳。若渠道未啟用或缺少地址，會顯示具體錯誤，不變更全站渠道設定。
+
+審核只處理這次提交後唯一比對成功的新訂單，核對會員 ID、帳號、時間、金額、地址及 TxId，並先確認同一登入會員的前台紀錄。排除已有訂單 ID，遇到不符或多筆匹配時停止審核。後台帳號需要現有充值查詢、更新審核狀態權限；工具不修改角色權限。
+
+完成後核對前台可用餘額及錢包餘額、同筆充值紀錄與唯一資金流水。CSV 包含會員 ID、充值單 ID、金額、幣別、充值前後餘額與流水 ID，方便排查。未完成或未知結果顯示「待確認」，不自動重送充值及審核。
+
+既有帳號充值每次執行一個帳號、一筆訂單；新建帳號充值使用 10 執行緒工作池，每個帳號一筆訂單。遇到錯誤即停止派送新帳號，已在執行中的工作會完成並逐筆保存結果。同一批次沿用單獨子程序執行。登入帳密透過 stdin 傳遞，不放入命令列。同一批次只建立一次後台登入狀態，各工作複製 Cookie 到獨立的 HTTP Session，避免重複登入互相失效。按停止會停止派送新帳號，未提交的充值會停止；已送出的充值會等待同筆訂單的審核及驗證結束，以便保存結果。
+
+新增實作：`deposit_worker.py`、`mini_core/deposit.py`、`mini_core/deposit_admin.py`。所有程式及設定仍位於此工具目錄，不依賴 JYS_e2e 路徑。
+
+## 建立上下級帳號
+
+「執行功能」選擇 **建立上下級帳號**，選擇 SIT／QAT 與郵箱／手機，輸入 **1～20 層下級**。
+
+層數不包含最上級：輸入 1 建立 2 個帳號；輸入 20 建立 21 個帳號。每層只有一個帳號，形成「最上級 → 第 1 層下級 → 第 2 層下級 → …」的一條鏈。
+
+先以 10 筆併發註冊全部帳號並登入取得會員 ID，再以後台 API `POST /admin/member/update/agentInfo`，由上往下逐筆設定直屬上級。每次修改保留原角色與邀請碼，並回查後台會員資料確認 inviterId。只允許處理本次新建的會員 ID，不修改其他既有帳號。各帳號初始註冊沿用設定的初始邀請碼（若有），不再使用上一層邀請碼逐筆註冊。上下級功能可選填「每個帳號充值金額」：留空不充值；填寫後，在全部關係綁定成功後，對所有帳號（含最上級）各充值該數值。金額須大於 0、不超過 999999 USDT，最多 8 位小數，充值階段最多 10 筆併發。若註冊或綁定失敗，不開始充值。
+
+每個註冊結果在設定關係前就存入 `results/hierarchy_*.csv`，同一帳號後續更新為最終結果，CSV 每個帳號僅一列。包含帳密、下級層數（最上級為 0）、會員編號、上級會員編號、上級帳號、邀請碼與角色編號；有充值時另保存金額、訂單 ID、充值狀態、前後餘額與流水 ID。任一註冊失敗時不執行關係修改；綁定失敗或停止後，其餘已建帳號會保留並標示待確認，不重送後台修改。後台帳號需具備查詢會員及修改代理資訊的既有權限。
+
+實作在 `hierarchy_worker.py` 與 `mini_core/hierarchy.py`，不引用外部專案路徑。
+
+## DNS 連線備援
+
+HTTPS 連線先使用系統名稱解析。只有系統回報 DNS 解析失敗、尚未建立 socket 時，才透過 dnspython 直接查詢機器設定的 DNS 伺服器，再建立同一筆連線。使用 DNS 回覆及 TTL 快取，不固定寫死伺服器 IP；保留原網址、Host、TLS SNI 及 HTTPS 憑證驗證。不重送已提交的註冊、充值或審核，其他類型的連線錯誤不啟用此備援。
+
+實作：`mini_core/dns_transport.py`。參考：[urllib3 Connection Pools](https://urllib3.readthedocs.io/en/stable/reference/urllib3.connectionpool.html)、[dnspython Resolver](https://dnspython.readthedocs.io/en/stable/resolver-class.html)。
+
+
+## 執行秒數
+
+結果表欄位為「序號、ID、帳號、密碼、狀態、說明」。所有功能匯出 CSV 表頭統一使用中文，不包含每筆執行時間、註冊時間、綁定時間或充值時間欄位。完成、停止、執行錯誤時，介面狀態及訊息區仍顯示整次「執行 X.XX 秒」，以實際經過時間計算。
+
+
+充值餘額核對會同時讀取本次充值流水與提交後新增的 FIRST_DEPOSIT_REBATE 首充返利流水，逐筆驗證金額及前後餘額連續性，再核對目前錢包。返利記錄在「返利金額」；不會僅因餘額比預期多就判定成功。表格說明使用短句，例如「第 2 層 · 充值成功」；完整原始說明保留於滑鼠懸停提示及 CSV。
+
+
+唯讀 GET 查詢在讀取逾時或暫時斷線時最多嘗試 3 次，重試間隔 0.3、0.6 秒；充值、審核與綁定等 POST 不自動重送。系統會區分 DNS 解析錯誤與讀取逾時。上下級表格固定按 depth 排列，最上級（0）永遠在第一列，之後第 1、2、3 層依序排列，併發完成順序不影響此順序。
+
+## macOS 分享版
+
+正式分享包從私人倉庫的 [Releases](https://github.com/qajungyu0908/mini_tool/releases) 下載，需要具有此倉庫存取權限。
+
+可分享封裝位於 `release/MiniTool-macOS-1.0.3.zip`，內含 `Mini Tool.app` 與 `START-HERE.txt`。包含 Apple Silicon／Intel 架構，最低設定 macOS 12；目前只在本機 Apple Silicon 驗證。
+
+打包版不需要安裝 Python。對方將 App 放入「應用程式」後開啟即可使用，首次啟動自動帶入建置時工具目錄的 `.env.sit`／`.env.qat`。本分享包包含這兩份環境設定及帳密，請僅提供給有權使用的人員；不包含歷史結果或虛擬環境。打包版環境設定預設放在 `~/Library/Application Support/MiniTool/`，可按「開啟設定資料夾」修改。結果 CSV 改存於 `Mini Tool.app` 所在資料夾下的 `results/`，例如 App 放在桌面時，結果就在桌面的 `results/`；可按「開啟結果資料夾」前往。請先將 App 解壓到可寫入的資料夾再執行。更新會補上缺少或空白的設定，保留使用者已有的非空白設定及結果。原始碼透過 command 啟動時仍使用原工具目錄。
+
+重新建置：先於開發虛擬環境安裝 PyInstaller 6.x，再執行 `.venv/bin/python build_macos.py`。App 使用本機 ad-hoc 簽章，目前尚未提供 Developer ID 簽章及 Apple 公證；使用者應依包內說明與 [Apple 官方說明](https://support.apple.com/zh-tw/102445) 處理首次開啟。

@@ -1,0 +1,538 @@
+"""PySide6 desktop entry point."""
+import json
+import sys
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QProcess, Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QIntValidator, QPalette
+from dotenv import dotenv_values
+from mini_core.deposit import parse_amount
+from mini_core.app_paths import DATA_ROOT, RESOURCE_ROOT, ensure_user_settings, worker_arguments, results_directory
+
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QFormLayout, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QListView, QMainWindow, QPlainTextEdit,
+    QProgressBar, QPushButton, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget, QAbstractItemView, QSizePolicy, QStyleFactory,
+)
+
+ROOT = DATA_ROOT
+
+
+def brief_result(event):
+    prefix = ''
+    if 'depth' in event:
+        depth = int(event['depth'])
+        prefix = '最上級 · ' if depth == 0 else f'第 {depth} 層 · '
+    message = str(event.get('message', ''))
+    if event.get('status') == '成功':
+        if event.get('deposit_status') == '成功' or event.get('order_status') == 'SUCCESS' or '充值成功' in message:
+            return prefix + '充值成功'
+        return prefix + ('建立成功' if prefix else '註冊成功')
+    if '查詢逾時' in message or 'Read timed out' in message or 'read timeout' in message:
+        return prefix + ('後台查詢逾時' if 'exadmin.' in message else '連線讀取逾時')
+    reasons = [('餘額未符合預期', '餘額核對失敗'), ('流水', '流水核對失敗'),
+               ('尚未充值', '尚未充值'), ('未充值', '未充值'), ('綁定已停止', '未綁定'),
+               ('DNS 錯誤', 'DNS 解析失敗'), ('NameResolutionError', 'DNS 解析失敗'),
+               ('Failed to resolve', 'DNS 解析失敗'), ('登入', '登入驗證失敗'),
+               ('註冊', '註冊失敗'), ('上級', '上下級核對失敗')]
+    for key, summary in reasons:
+        if key in message:
+            return prefix + summary
+    return prefix + '執行失敗（查看詳情）'
+
+
+class ReadableComboBox(QComboBox):
+    def __init__(self):
+        super().__init__()
+        # Use Qt's popup rendering instead of the narrow native macOS menu.
+        style = QStyleFactory.create("Fusion")
+        style.setParent(self)
+        self.setStyle(style)
+        view = QListView()
+        view.setStyle(style)
+        view.setTextElideMode(Qt.TextElideMode.ElideNone)
+        view.setStyleSheet("""
+            QListView { background: #ffffff; color: #23344d;
+                border: 1px solid #94a3b8; padding: 4px;
+                selection-background-color: #1d4ed8; selection-color: #ffffff; }
+            QListView::item { background: #ffffff; color: #23344d;
+                min-height: 30px; padding: 4px 10px; }
+            QListView::item:selected { background: #1d4ed8; color: #ffffff; }
+        """)
+        self.setView(view)
+        self.setMinimumWidth(220)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+
+    def showPopup(self):
+        text_width = max((self.fontMetrics().horizontalAdvance(self.itemText(i))
+                          for i in range(self.count())), default=0)
+        self.view().setMinimumWidth(max(self.width(), text_width + 64, 220))
+        super().showPopup()
+
+
+class Window(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        # Keep popup and text-selection colors consistent in macOS dark mode.
+        palette = self.palette()
+        colors = {
+            QPalette.ColorRole.Window: "#f5f7fb",
+            QPalette.ColorRole.WindowText: "#23344d",
+            QPalette.ColorRole.Base: "#ffffff",
+            QPalette.ColorRole.AlternateBase: "#edf2f9",
+            QPalette.ColorRole.Text: "#23344d",
+            QPalette.ColorRole.Button: "#ffffff",
+            QPalette.ColorRole.ButtonText: "#23344d",
+            QPalette.ColorRole.Highlight: "#1d4ed8",
+            QPalette.ColorRole.HighlightedText: "#ffffff",
+            QPalette.ColorRole.PlaceholderText: "#64748b",
+        }
+        for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive,
+                      QPalette.ColorGroup.Disabled):
+            for role, color in colors.items():
+                palette.setColor(group, role, QColor(color))
+        self.setPalette(palette)
+        self.setWindowTitle("Mini Tool")
+        self.resize(880, 720)
+        self.process = None
+        self.buffer = b""
+        self.result_path = None
+        self.completed = False
+        self.started_at = None
+        self.elapsed_reported = False
+        self.success = self.failed = 0
+        body = QWidget()
+        self.setCentralWidget(body)
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setSpacing(14)
+        title = QLabel("帳號註冊與充值驗證")
+        title.setStyleSheet("font-size: 25px; font-weight: 700")
+        layout.addWidget(title)
+        form = QFormLayout()
+        form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.task = ReadableComboBox()
+        self.task.addItem("帳號註冊", "register")
+        self.task.addItem("既有帳號充值", "deposit_existing")
+        self.task.addItem("新建帳號充值", "deposit_new")
+        self.task.addItem("建立上下級帳號", "hierarchy")
+        form.addRow("執行功能", self.task)
+        self.env = ReadableComboBox()
+        self.env.addItem("SIT", "sit")
+        self.env.addItem("QAT", "qat")
+        form.addRow("執行環境", self.env)
+        self.mode = ReadableComboBox()
+        self.mode.addItem("郵箱註冊", "email")
+        self.mode.addItem("手機註冊", "phone")
+        form.addRow("帳號類型", self.mode)
+        self.count = QLineEdit()
+        self.count.setPlaceholderText("1～1000")
+        self.count.setValidator(QIntValidator(1, 1000, self.count))
+        form.addRow("註冊數量", self.count)
+        self.levels = QLineEdit()
+        self.levels.setPlaceholderText("1～20，不含最上級")
+        self.levels.setValidator(QIntValidator(1, 20, self.levels))
+        form.addRow("下級層數", self.levels)
+        self.hierarchy_hint = QLabel("先以 10 筆併發建立帳號，再由後台逐筆綁定上下級。\n輸入 20：最上級 + 20 個下級，共 21 個帳號。")
+        self.hierarchy_hint.setWordWrap(True)
+        form.addRow("層數說明", self.hierarchy_hint)
+        self.country_code = QLineEdit()
+        self.country_code.setPlaceholderText("1")
+        self.country_code.setValidator(QIntValidator(1, 99999, self.country_code))
+        form.addRow("手機國碼", self.country_code)
+        self.account = QLineEdit()
+        self.account.setPlaceholderText("輸入欲充值的郵箱或手機號碼（不含國碼）")
+        form.addRow("登入帳號", self.account)
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.EchoMode.Normal)
+        self.password.setPlaceholderText("輸入登入密碼")
+        form.addRow("登入密碼", self.password)
+        self.amount = QLineEdit()
+        self.amount.setPlaceholderText("上限 999999 USDT，留空預設 100")
+        form.addRow("充值金額", self.amount)
+        self.deposit_hint = QLabel("人工入款 · USDT (TRC20) · TxId 1\n完成後台充值審核，核對前台餘額、充值紀錄與流水。")
+        self.deposit_hint.setWordWrap(True)
+        form.addRow("充值內容", self.deposit_hint)
+        self.form = form
+        layout.addLayout(form)
+        actions = QHBoxLayout()
+        self.start = QPushButton("開始註冊")
+        self.start.setObjectName("primary")
+        self.start.clicked.connect(self.start_batch)
+        self.stop = QPushButton("停止後續註冊")
+        self.stop.setEnabled(False)
+        self.stop.clicked.connect(self.stop_batch)
+        self.open_results = QPushButton("開啟結果資料夾")
+        self.open_results.clicked.connect(self.show_results)
+        actions.addWidget(self.start)
+        actions.addWidget(self.stop)
+        actions.addStretch()
+        self.open_settings = QPushButton("開啟設定資料夾")
+        self.open_settings.clicked.connect(self.show_settings)
+        actions.addWidget(self.open_settings)
+        actions.addWidget(self.open_results)
+        layout.addLayout(actions)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        layout.addWidget(self.progress)
+        self.status = QLabel("準備就緒 · 請輸入 1～1000 筆，最多 10 筆併發")
+        self.status.setObjectName("status")
+        layout.addWidget(self.status)
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["序號", "ID", "帳號", "密碼", "狀態", "說明"])
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().hide()
+        layout.addWidget(self.table, 1)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(2000)
+        self.log.setMaximumHeight(115)
+        self.log.setPlaceholderText("執行訊息將顯示於此")
+        layout.addWidget(self.log)
+        self.task.currentIndexChanged.connect(self.update_task)
+        self.mode.currentIndexChanged.connect(self.update_task)
+        self.env.currentIndexChanged.connect(self.load_country_code)
+        self.validation_fields = (self.count, self.account, self.password, self.country_code, self.amount, self.levels)
+        for field in self.validation_fields:
+            field.textChanged.connect(lambda _text, field=field: self.clear_corrected_field(field))
+        self.load_country_code()
+        self.update_task()
+        self.setStyleSheet("""
+            QMainWindow { background: #f5f7fb; }
+            QLabel { color: #23344d; }
+            QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTableWidget {
+                background: white; color: #23344d; border: 1px solid #d4dce8;
+                border-radius: 6px; padding: 6px;
+                selection-background-color: #1d4ed8; selection-color: #ffffff;
+            }
+            QComboBox { combobox-popup: 0; }
+            QComboBox QAbstractItemView {
+                background: #ffffff; color: #23344d;
+                border: 1px solid #94a3b8; padding: 4px;
+                selection-background-color: #1d4ed8; selection-color: #ffffff;
+                outline: 0;
+            }
+            QComboBox QAbstractItemView::item { min-height: 30px; padding: 4px 10px; }
+            QComboBox QAbstractItemView::item:selected {
+                background: #1d4ed8; color: #ffffff;
+            }
+            QComboBox:focus, QLineEdit:focus { border: 1px solid #1d4ed8; }
+            QComboBox:disabled, QLineEdit:disabled {
+                background: #e4e9f1; color: #64748b;
+            }
+            QLineEdit[invalid="true"], QLineEdit[invalid="true"]:focus {
+                border: 2px solid #dc2626; color: #b91c1c;
+                placeholder-text-color: #b91c1c; padding: 5px;
+            }
+            QLabel#status[error="true"] { color: #b91c1c; }
+            QPushButton { padding: 9px 15px; border: 1px solid #c9d3e3;
+                border-radius: 6px; background: white; color: #23344d; }
+            QPushButton#primary { background: #2563eb; color: white; border: none; }
+            QPushButton:disabled { background: #e4e9f1; color: #8490a2; }
+            QProgressBar { border: 1px solid #d4dce8; border-radius: 5px;
+                text-align: center; color: #23344d; background: white; }
+            QProgressBar::chunk { background: #93c5fd; }
+            QHeaderView::section { background: #edf2f9; color: #23344d;
+                border: none; padding: 7px; }
+        """)
+
+    @staticmethod
+    def set_flag(widget, name, value):
+        widget.setProperty(name, value)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+        widget.update()
+
+    def clear_errors(self):
+        for field in self.validation_fields:
+            self.set_flag(field, "invalid", False)
+        self.set_flag(self.status, "error", False)
+
+    def show_error(self, message, fields=()):
+        for field in fields:
+            self.set_flag(field, "invalid", True)
+        self.set_flag(self.status, "error", True)
+        self.status.setText(message)
+        if fields:
+            fields[0].setFocus()
+
+    def clear_corrected_field(self, field):
+        if not field.property("invalid"):
+            return
+        if field is self.amount:
+            try:
+                parse_amount(field.text())
+                valid = True
+            except ValueError:
+                valid = False
+        else:
+            valid = field.hasAcceptableInput() if field in (self.count, self.country_code, self.levels) else bool(field.text().strip())
+        if valid:
+            self.set_flag(field, "invalid", False)
+            if not any(widget.property("invalid") for widget in self.validation_fields):
+                self.set_flag(self.status, "error", False)
+                self.status.setText("輸入已修正，請按開始執行。")
+
+    def load_country_code(self):
+        values = dotenv_values(ROOT / f".env.{self.env.currentData()}", interpolate=False)
+        self.country_code.setText((values.get("REGISTER_COUNTRY_CODE") or "1").lstrip("+"))
+
+    def update_task(self):
+        self.clear_errors()
+        task = self.task.currentData()
+        existing = task == "deposit_existing"
+        self.mode.setItemText(0, "郵箱登入" if existing else "郵箱註冊")
+        self.mode.setItemText(1, "手機登入" if existing else "手機註冊")
+        deposit = task in ("deposit_existing", "deposit_new")
+        self.form.setRowVisible(self.count, task in ("register", "deposit_new"))
+        self.form.setRowVisible(self.levels, task == "hierarchy")
+        self.form.setRowVisible(self.hierarchy_hint, task == "hierarchy")
+        self.form.labelForField(self.count).setText("新建帳號數量" if task == "deposit_new" else "註冊數量")
+        self.form.setRowVisible(self.account, existing)
+        self.form.setRowVisible(self.password, existing)
+        self.form.setRowVisible(self.country_code, existing and self.mode.currentData() == "phone")
+        self.form.setRowVisible(self.deposit_hint, deposit or task == "hierarchy")
+        self.form.setRowVisible(self.amount, deposit or task == "hierarchy")
+        self.form.labelForField(self.amount).setText("每個帳號充值金額" if task == "hierarchy" else ("每筆充值金額" if task == "deposit_new" else "充值金額"))
+        self.amount.setPlaceholderText("選填，留空不充值；上限 999999 USDT" if task == "hierarchy" else "上限 999999 USDT，留空預設 100")
+        self.deposit_hint.setText(
+            "留空只建立上下級；填寫金額後，全部帳號（含最上級）各充值該金額。\n關係全部綁定成功後，才開始充值並核對入帳。"
+            if task == "hierarchy" else
+            "人工入款 · USDT (TRC20) · TxId 1\n完成後台充值審核，核對前台餘額、充值紀錄與流水。")
+        self.start.setText("開始註冊" if task == "register" else ("建立上下級帳號" if task == "hierarchy" else "開始充值驗證"))
+        self.stop.setText("停止後續註冊" if task == "register" else "停止後續步驟")
+        if task == "register":
+            self.status.setText("準備就緒 · 請輸入 1～1000 筆，最多 10 筆併發")
+        elif task == "deposit_new":
+            self.status.setText("準備就緒 · 最多 10 個帳號併發，每個帳號各充值一筆")
+        elif task == "hierarchy":
+            self.status.setText("準備就緒 · 輸入 1～20 層下級，另建立 1 個最上級")
+        else:
+            self.status.setText("準備就緒，每次驗證一個帳號、一筆充值")
+
+    def busy(self, active):
+        for widget in (self.task, self.env, self.mode, self.count, self.account, self.password, self.country_code, self.amount, self.levels, self.start):
+            widget.setEnabled(not active)
+        self.stop.setEnabled(active)
+
+    def start_batch(self):
+        if self.process and self.process.state() != QProcess.ProcessState.NotRunning:
+            return
+        task = self.task.currentData()
+        self.clear_errors()
+        if task == "hierarchy":
+            if not self.levels.hasAcceptableInput():
+                self.show_error("請輸入 1～20 的下級層數（不含最上級）。", (self.levels,))
+                return
+            count = int(self.levels.text()) + 1
+        elif task != "deposit_existing":
+            if not self.count.hasAcceptableInput():
+                self.show_error("請輸入 1～1000 的整數註冊數量。", (self.count,))
+                return
+            count = int(self.count.text())
+        else:
+            count = 1
+        if task in ("deposit_existing", "deposit_new") or (task == "hierarchy" and self.amount.text().strip()):
+            try:
+                parse_amount(self.amount.text())
+            except ValueError as exc:
+                self.show_error(str(exc), (self.amount,))
+                return
+            if task == "deposit_existing":
+                if not self.account.text().strip() or not self.password.text():
+                    missing = tuple(field for field in (self.account, self.password) if not field.text().strip())
+                    self.show_error("請輸入登入帳號與密碼。", missing)
+                    return
+                if self.mode.currentData() == "phone" and not self.country_code.hasAcceptableInput():
+                    self.show_error("請輸入有效的手機國碼，例如 1。", (self.country_code,))
+                    return
+        if self.process:
+            self.process.deleteLater()
+        self.table.setRowCount(0)
+        self.log.clear()
+        self.buffer = b""
+        self.completed = False
+        self.success = self.failed = 0
+        self.result_path = None
+        self.progress.setRange(0, count)
+        self.progress.setValue(0)
+        self.status.setText(f"準備 {self.env.currentText()} 執行環境…")
+        process = QProcess(self)
+        self.process = process
+        process.setWorkingDirectory(str(ROOT))
+        process.readyReadStandardOutput.connect(self.read_output)
+        process.readyReadStandardError.connect(self.read_errors)
+        process.finished.connect(self.finished)
+        process.errorOccurred.connect(self.process_error)
+        if task == "register":
+            args = ["-u", str(ROOT / "worker.py"), "--env", self.env.currentData(), "--mode", self.mode.currentData(), "--count", str(count)]
+        elif task == "hierarchy":
+            args = ["-u", str(ROOT / "hierarchy_worker.py"), "--env", self.env.currentData(), "--mode", self.mode.currentData(), "--levels", self.levels.text()]
+            if self.amount.text().strip():
+                args += ["--amount", self.amount.text().strip()]
+        else:
+            args = ["-u", str(ROOT / "deposit_worker.py")]
+            payload = {"task": task, "env": self.env.currentData(), "mode": self.mode.currentData(),
+                       "account": self.account.text().strip(), "password": self.password.text(),
+                       "country_code": self.country_code.text(), "amount": self.amount.text().strip(), "count": count}
+            # Credentials travel through stdin, never process arguments.
+            data = (json.dumps(payload, ensure_ascii=False) + "\n").encode()
+            process.started.connect(lambda: process.write(data))
+        self.started_at = time.perf_counter()
+        self.elapsed_reported = False
+        self.busy(True)
+        process.start(sys.executable, worker_arguments(args))
+
+    def read_output(self):
+        self.buffer += bytes(self.process.readAllStandardOutput())
+        while b"\n" in self.buffer:
+            line, self.buffer = self.buffer.split(b"\n", 1)
+            try:
+                self.handle_event(json.loads(line))
+            except (ValueError, KeyError, TypeError):
+                self.log.appendPlainText("收到非預期的工作程序訊息。")
+
+    def read_errors(self):
+        # Raw subprocess stderr may contain credentials/requests; keep it out of the UI.
+        self.process.readAllStandardError()
+
+    def handle_event(self, event):
+        kind = event["type"]
+        if kind == "file":
+            self.result_path = Path(event["path"])
+            self.log.appendPlainText(f"結果檔：{self.result_path}")
+        elif kind == "current":
+            self.status.setText(f"註冊中 {event['index']} / {event['total']} · 成功 {self.success} · 待確認 {self.failed}")
+        elif kind == "progress":
+            state = "停止派送，等待執行中工作" if event["stopping"] else event.get("stage") or ("建立上下級帳號中" if self.task.currentData() == "hierarchy" else ("註冊中" if self.task.currentData() == "register" else "充值驗證中"))
+            self.status.setText(f"{state} · 完成 {event['completed']} / {event['total']} · 執行中 {event['active']} · 成功 {event['success']} · 待確認 {event['failed']}")
+        elif kind == "result":
+            row = self.table.rowCount()
+            if 'depth' in event:
+                depth = int(event['depth'])
+                for position in range(self.table.rowCount()):
+                    existing_depth = self.table.item(position, 0).data(Qt.ItemDataRole.UserRole)
+                    if existing_depth is not None and int(existing_depth) > depth:
+                        row = position
+                        break
+            self.table.insertRow(row)
+            for col, key in enumerate(("index", "member_id", "account", "password", "status", "message")):
+                value = row + 1 if key == "index" else event.get(key, "")
+                detail = str(value)
+                if key == "message":
+                    value = brief_result(event)
+                if key == "account" and value and event.get("country_code"):
+                    value = f"+{event['country_code']} {value}"
+                item = QTableWidgetItem(str(value))
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                item.setToolTip(detail if key == "message" else str(value))
+                if col == 0 and 'depth' in event:
+                    item.setData(Qt.ItemDataRole.UserRole, int(event['depth']))
+                self.table.setItem(row, col, item)
+            for position in range(self.table.rowCount()):
+                self.table.item(position, 0).setText(str(position + 1))
+                self.table.item(position, 0).setToolTip(str(position + 1))
+            self.table.scrollToBottom()
+            self.success += event["status"] == "成功"
+            self.failed += event["status"] != "成功"
+            self.progress.setValue(self.table.rowCount())
+        elif kind in ("log", "error"):
+            self.log.appendPlainText(event["message"])
+            if kind == "error":
+                self.show_error("執行失敗，請查看訊息並確認環境設定。")
+                self.completed = True
+                self.finish_timing(event.get("elapsed_seconds"))
+        elif kind == "done":
+            self.completed = True
+            state = "已停止" if event["stopped"] else ("遇到錯誤，批次已停止" if event["failed"] else "已完成")
+            remaining = event["total"] - event["success"] - event["failed"]
+            self.status.setText(f"{state} · 成功 {event['success']} · 待確認 {event['failed']} · 未執行 {remaining}")
+            self.set_flag(self.status, "error", bool(event["failed"]))
+            self.finish_timing(event.get("elapsed_seconds"))
+            if event.get("root_account") and event.get("root_member_id"):
+                self.table.scrollToTop()
+                account = event["root_account"]
+                if event.get("root_country_code"):
+                    account = f"+{event['root_country_code']} {account}"
+                summary = f"最上級帳號：{account} · ID : {event['root_member_id']}"
+                self.status.setText(self.status.text() + "\n" + summary)
+                self.log.appendPlainText(summary)
+
+    def finish_timing(self, elapsed=None):
+        if self.elapsed_reported:
+            return
+        if elapsed is None:
+            elapsed = time.perf_counter() - self.started_at if self.started_at is not None else 0
+        self.elapsed_reported = True
+        summary = f"執行 {float(elapsed):.2f} 秒"
+        self.status.setText(self.status.text() + " · " + summary)
+        self.log.appendPlainText(summary)
+
+    def process_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.show_error("無法啟動工作程序，請確認 Python 安裝。")
+            self.finish_timing()
+            self.busy(False)
+
+    def finished(self, *_):
+        self.read_output()
+        if not self.completed:
+            self.show_error("工作程序意外結束，請檢查結果檔；最後一筆可能需要確認。")
+            self.finish_timing()
+        self.busy(False)
+
+    def stop_batch(self):
+        if self.process and self.process.state() == QProcess.ProcessState.Running:
+            self.process.write(b"stop\n")
+            self.stop.setEnabled(False)
+            self.status.setText("停止請求已送出，等待執行中的工作完成…")
+
+    def show_results(self):
+        folder = results_directory(ROOT)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def show_settings(self):
+        ensure_user_settings()
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(ROOT)))
+
+    def closeEvent(self, event):
+        if self.process and self.process.state() != QProcess.ProcessState.NotRunning:
+            self.stop_batch()
+            self.log.appendPlainText("正在等待執行中的工作完成；批次停止後即可關閉視窗。")
+            event.ignore()
+        else:
+            event.accept()
+
+
+if __name__ == "__main__":
+    ensure_user_settings()
+    if len(sys.argv) >= 3 and sys.argv[1] == '--worker':
+        import os
+        import runpy
+        module = sys.argv[2]
+        if module not in ('worker', 'deposit_worker', 'hierarchy_worker'):
+            raise SystemExit('不支援的工作程序')
+        # Finder launches have no terminal; QProcess still provides pipe FDs.
+        if sys.stdin is None:
+            sys.stdin = os.fdopen(0, 'r', closefd=False)
+        if sys.stdout is None:
+            sys.stdout = os.fdopen(1, 'w', buffering=1, closefd=False)
+        if sys.stderr is None:
+            sys.stderr = os.fdopen(2, 'w', buffering=1, closefd=False)
+        sys.argv = [module, *sys.argv[3:]]
+        runpy.run_module(module, run_name='__main__')
+    else:
+        app = QApplication(sys.argv)
+        app.setWindowIcon(QIcon(str(RESOURCE_ROOT / 'tool_icon.jpeg')))
+        window = Window()
+        window.show()
+        sys.exit(app.exec())

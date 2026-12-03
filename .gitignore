@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.runtime/
+results/
+.env
+.env.sit
+.env.qat
+build/
+dist/
+release/
+*.spec
+.DS_Store
+*.csv
+.env.*
+!.env.example

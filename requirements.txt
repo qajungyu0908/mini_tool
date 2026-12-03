@@ -1,0 +1,5 @@
+PySide6==6.8.3
+requests>=2.32,<3
+python-dotenv>=1,<2
+filelock>=3,<4
+dnspython>=2.6,<3
