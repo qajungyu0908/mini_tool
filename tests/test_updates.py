@@ -34,6 +34,13 @@ class UpdateTests(unittest.TestCase):
         self.assertIsNone(updates.check_latest('1.0.10', get=get))
         self.assertIsNone(updates.check_latest('2.0.0', get=get))
 
+    def test_release_checksum_and_size_are_available_for_in_app_download(self):
+        data = release('1.0.11')
+        data['assets'][0].update(digest='sha256:'+'a'*64, size=12345)
+        newer = updates.check_latest('1.0.10', get=Mock(return_value=response(data)))
+        self.assertEqual(newer.sha256, 'a'*64)
+        self.assertEqual(newer.size, 12345)
+
     def test_preview_and_draft_releases_are_ignored(self):
         for flag in ('draft', 'prerelease'):
             data = release()
@@ -144,3 +151,88 @@ class UpdateGuiTests(unittest.TestCase):
             gate.set()
             self.drain(lambda: window.updater.thread is None)
             box.assert_not_called()
+
+    def test_running_batch_blocks_download_and_install_without_stopping_work(self):
+        import main
+        from mini_core.updates import ReleaseInfo
+        window = main.Window()
+        process = Mock()
+        process.state.return_value = main.QProcess.ProcessState.Running
+        window.process = process
+        window.updater.pending = Mock()
+        try:
+            with patch('mini_core.update_ui.QMessageBox') as box, patch('mini_core.update_ui.prepare_update') as prepare, patch('mini_core.update_ui.launch_installer') as launch:
+                window.updater.start_download(ReleaseInfo('1.0.11', 'unused'))
+                window.updater.install_now()
+                self.assertEqual(box.information.call_count, 2)
+                prepare.assert_not_called();launch.assert_not_called()
+                process.write.assert_not_called()
+        finally:
+            window.process = None
+            window.updater.pending = None
+            window.close()
+
+    def test_native_update_prompt_starts_in_app_download_instead_of_browser(self):
+        import main
+        window = main.Window()
+        release = updates.ReleaseInfo('1.0.11', updates.RELEASES_URL+'/download/v1.0.11/MiniTool-macOS-1.0.11.zip', 'a'*64, 12345)
+        try:
+            with patch('mini_core.update_ui.application_bundle', return_value=Path('/fake/Mini Tool.app')), patch('mini_core.update_ui.QMessageBox') as box, patch.object(window.updater, 'start_download') as download, patch('mini_core.update_ui.QDesktopServices.openUrl') as browser:
+                accept = object()
+                box.return_value.addButton.side_effect = [accept, object(), object()]
+                box.return_value.clickedButton.return_value = accept
+                window.updater.handle_result(('ok', release))
+                download.assert_called_once_with(release)
+                browser.assert_not_called()
+        finally:
+            window.close()
+
+    def test_native_download_runs_in_background_and_retains_prepared_update_for_later(self):
+        import main
+        from mini_core.updates import ReleaseInfo
+        window = main.Window()
+        gate = threading.Event()
+        ready = Mock(version='1.0.11')
+        def prepare(*args, **kwargs):
+            gate.wait(2)
+            kwargs['progress'](100)
+            return ready
+        try:
+            with patch('mini_core.update_ui.application_bundle', return_value=Path('/fake/Mini Tool.app')), patch('mini_core.update_ui.prepare_update', side_effect=prepare), patch.object(window.updater, 'offer_install') as offer:
+                window.updater.start_download(ReleaseInfo('1.0.11', 'unused', 'a'*64, 1234))
+                self.assertTrue(window.updater.installing)
+                self.assertFalse(window.start.isEnabled())
+                self.app.processEvents()
+                self.assertTrue(window.updater.download_thread.isRunning())
+                gate.set()
+                self.drain(lambda: window.updater.download_thread is None)
+                self.assertFalse(window.updater.installing)
+                self.assertTrue(window.start.isEnabled())
+                self.assertEqual(window.check_updates.text(), '安裝更新')
+                self.assertIs(window.updater.pending, ready)
+                offer.assert_called_once()
+        finally:
+            window.updater.pending = None
+            window.close()
+
+    def test_cancelled_native_download_never_offers_install(self):
+        import main
+        from mini_core.updates import ReleaseInfo
+        from mini_core.auto_update import UpdateCancelled
+        window = main.Window()
+        def prepare(*args, **kwargs):
+            deadline = time.monotonic()+2
+            while not kwargs['cancelled']() and time.monotonic()<deadline:
+                time.sleep(0.005)
+            raise UpdateCancelled('已取消下載更新。')
+        try:
+            with patch('mini_core.update_ui.application_bundle', return_value=Path('/fake/Mini Tool.app')), patch('mini_core.update_ui.prepare_update', side_effect=prepare), patch.object(window.updater, 'offer_install') as offer:
+                window.updater.start_download(ReleaseInfo('1.0.11', 'unused', 'a'*64, 1234))
+                window.updater.button_clicked()
+                self.drain(lambda: window.updater.download_thread is None)
+                offer.assert_not_called()
+                self.assertIsNone(window.updater.pending)
+                self.assertTrue(window.start.isEnabled())
+                self.assertIn('已取消', window.log.toPlainText())
+        finally:
+            window.close()

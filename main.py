@@ -5,7 +5,7 @@ import time
 import base64
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, Qt, QUrl, QRegularExpression
+from PySide6.QtCore import QProcess, Qt, QUrl, QRegularExpression, QTimer
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QIntValidator, QPalette, QPixmap, QRegularExpressionValidator
 from dotenv import dotenv_values
 from mini_core.deposit import parse_amount
@@ -373,8 +373,13 @@ class Window(QMainWindow):
         for widget in (self.project, self.task, self.env, self.mode, self.count, self.account, self.password, self.country_code, self.amount, self.levels, self.start):
             widget.setEnabled(not active)
         self.stop.setEnabled(active)
+        if self.updater.installing:
+            self.start.setEnabled(False)
 
     def start_batch(self):
+        if self.updater.installing:
+            self.show_error('正在準備更新，請完成或取消更新後再執行。')
+            return
         if self.process and self.process.state() != QProcess.ProcessState.NotRunning:
             return
         task = self.task.currentData()
@@ -631,5 +636,16 @@ if __name__ == "__main__":
         app.setWindowIcon(QIcon(str(RESOURCE_ROOT / 'tool_icon.jpeg')))
         window = Window()
         window.show()
+        if len(sys.argv) >= 3 and sys.argv[1] == '--update-ack':
+            from mini_core.auto_update import acknowledge_launch
+            ack_path = sys.argv[2]
+            window.start.setEnabled(False)
+            def confirm_update_launch():
+                if acknowledge_launch(ack_path, APP_VERSION):
+                    window.start.setEnabled(True)
+                else:
+                    window.log.appendPlainText('無法確認更新完成，正在恢復舊版。')
+                    window.close()
+            QTimer.singleShot(500, confirm_update_launch)
         window.updater.schedule()
         sys.exit(app.exec())

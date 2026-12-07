@@ -1,6 +1,7 @@
 .venv/
 __pycache__/
 .runtime/
+.updates/
 results/
 .env
 .env.sit

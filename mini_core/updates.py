@@ -17,6 +17,8 @@ class UpdateError(Exception):
 class ReleaseInfo:
     version: str
     download_url: str
+    sha256: str = ''
+    size: int = 0
 
 
 def version_parts(value):
@@ -56,7 +58,12 @@ def check_latest(current_version, get=requests.get):
             url = asset.get('browser_download_url', '')
             if (asset.get('name') == expected_name and asset.get('state') == 'uploaded'
                     and url == f'{RELEASES_URL}/download/{tag}/{expected_name}'):
-                return ReleaseInfo(version, url)
+                digest = asset.get('digest', '')
+                digest = digest[7:] if isinstance(digest, str) and digest.startswith('sha256:') else ''
+                digest = digest.lower() if re.fullmatch(r'[a-fA-F0-9]{64}', digest) else ''
+                size = asset.get('size', 0)
+                size = size if isinstance(size, int) and not isinstance(size, bool) and size > 0 else 0
+                return ReleaseInfo(version, url, digest, size)
     except (ValueError, TypeError, AttributeError):
         raise UpdateError('GitHub 回傳的版本資料不完整，請稍後重試。') from None
     raise UpdateError(f'找到 v{version}，但尚未提供 macOS ZIP 下載檔。')
