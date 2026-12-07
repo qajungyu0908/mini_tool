@@ -10,6 +10,23 @@ from mini_core import app_paths
 
 
 class AppPathsTests(unittest.TestCase):
+    def test_stock_defaults_and_exchange_legacy_password_upgrade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            resources, data = Path(tmp) / 'resources', Path(tmp) / 'data'
+            resources.mkdir(); data.mkdir()
+            (resources / '.env.example').write_text('REGISTER_PASSWORD=qa0000\n')
+            (resources / '.env.stock.example').write_text('STOCK_REGISTER_PASSWORD=qa0000\n')
+            (resources / '.env.stock.sit').write_text('STOCK_ADMIN_USERNAME=stock-user\nSTOCK_ADMIN_PASSWORD=stock-password\n')
+            (data / '.env.sit').write_text('REGISTER_PASSWORD=abc123\nADMIN_PASSWORD=keep-custom\n')
+            (data / '.env.qat').write_text('REGISTER_PASSWORD=custom-new-password\n')
+            with patch.object(app_paths, 'BUNDLED', True), patch.object(app_paths, 'RESOURCE_ROOT', resources), patch.object(app_paths, 'DATA_ROOT', data):
+                app_paths.ensure_user_settings()
+            self.assertEqual(dotenv_values(data / '.env.sit')['REGISTER_PASSWORD'], 'qa0000')
+            self.assertEqual(dotenv_values(data / '.env.sit')['ADMIN_PASSWORD'], 'keep-custom')
+            self.assertEqual(dotenv_values(data / '.env.qat')['REGISTER_PASSWORD'], 'custom-new-password')
+            self.assertEqual(dotenv_values(data / '.env.stock.sit')['STOCK_ADMIN_USERNAME'], 'stock-user')
+            self.assertEqual((data / '.env.stock.sit').stat().st_mode & 0o777, 0o600)
+
     def test_packaged_reports_are_beside_app_not_inside_signed_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:
             executable = Path(tmp) / 'Mini Tool.app' / 'Contents' / 'MacOS' / 'Mini Tool'

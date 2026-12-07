@@ -2,10 +2,11 @@
 import json
 import sys
 import time
+import base64
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QIntValidator, QPalette
+from PySide6.QtCore import QProcess, Qt, QUrl, QRegularExpression
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QIntValidator, QPalette, QPixmap, QRegularExpressionValidator
 from dotenv import dotenv_values
 from mini_core.deposit import parse_amount
 from mini_core.app_paths import DATA_ROOT, RESOURCE_ROOT, ensure_user_settings, worker_arguments, results_directory
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QHeaderView, QLabel, QLineEdit, QListView, QMainWindow, QPlainTextEdit,
     QProgressBar, QPushButton, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget, QAbstractItemView, QSizePolicy, QStyleFactory,
+    QDialog, QDialogButtonBox,
 )
 
 ROOT = DATA_ROOT
@@ -122,6 +124,10 @@ class Window(QMainWindow):
         form = QFormLayout()
         form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.project = ReadableComboBox()
+        self.project.addItem('交易所', 'exchange')
+        self.project.addItem('股票', 'stock')
+        form.addRow('專案選擇', self.project)
         self.task = ReadableComboBox()
         self.task.addItem("帳號註冊", "register")
         self.task.addItem("既有帳號充值", "deposit_existing")
@@ -207,6 +213,7 @@ class Window(QMainWindow):
         layout.addWidget(self.log)
         self.updater = UpdateController(self, self.check_updates)
         self.task.currentIndexChanged.connect(self.update_task)
+        self.project.currentIndexChanged.connect(self.update_project)
         self.mode.currentIndexChanged.connect(self.update_task)
         self.env.currentIndexChanged.connect(self.load_country_code)
         self.validation_fields = (self.count, self.account, self.password, self.country_code, self.amount, self.levels)
@@ -296,12 +303,36 @@ class Window(QMainWindow):
         values = dotenv_values(ROOT / f".env.{self.env.currentData()}", interpolate=False)
         self.country_code.setText((values.get("REGISTER_COUNTRY_CODE") or "1").lstrip("+"))
 
+    def update_project(self):
+        stock = self.project.currentData() == 'stock'
+        for widget in (self.task, self.env, self.mode):
+            widget.blockSignals(True)
+            widget.clear()
+        self.task.addItem('後台建立測試帳號' if stock else '帳號註冊', 'register')
+        self.env.addItem('SIT', 'sit')
+        if stock:
+            self.mode.addItem('後台測試帳號', 'test')
+        else:
+            self.env.addItem('QAT', 'qat')
+            self.mode.addItem('郵箱註冊', 'email')
+            self.mode.addItem('手機註冊', 'phone')
+            self.task.addItem('既有帳號充值', 'deposit_existing')
+            self.task.addItem('新建帳號充值', 'deposit_new')
+            self.task.addItem('建立上下級帳號', 'hierarchy')
+        for widget in (self.task, self.env, self.mode):
+            widget.blockSignals(False)
+        self.load_country_code()
+        self.update_task()
+
     def update_task(self):
         self.clear_errors()
         task = self.task.currentData()
+        stock = self.project.currentData() == 'stock'
         existing = task == "deposit_existing"
-        self.mode.setItemText(0, "郵箱登入" if existing else "郵箱註冊")
-        self.mode.setItemText(1, "手機登入" if existing else "手機註冊")
+        if not stock:
+            self.mode.setItemText(0, "郵箱登入" if existing else "郵箱註冊")
+            self.mode.setItemText(1, "手機登入" if existing else "手機註冊")
+        self.form.setRowVisible(self.mode, not stock)
         deposit = task in ("deposit_existing", "deposit_new")
         self.form.setRowVisible(self.count, task in ("register", "deposit_new"))
         self.form.setRowVisible(self.levels, task == "hierarchy")
@@ -319,6 +350,8 @@ class Window(QMainWindow):
             if task == "hierarchy" else
             "人工入款 · USDT (TRC20) · TxId 1\n完成後台充值審核，核對前台餘額、充值紀錄與流水。")
         self.start.setText("開始註冊" if task == "register" else ("建立上下級帳號" if task == "hierarchy" else "開始充值驗證"))
+        if stock:
+            self.start.setText('開始建立帳號')
         self.stop.setText("停止後續註冊" if task == "register" else "停止後續步驟")
         if task == "register":
             self.status.setText("準備就緒 · 請輸入 1～1000 筆，最多 10 筆併發")
@@ -330,7 +363,7 @@ class Window(QMainWindow):
             self.status.setText("準備就緒，每次驗證一個帳號、一筆充值")
 
     def busy(self, active):
-        for widget in (self.task, self.env, self.mode, self.count, self.account, self.password, self.country_code, self.amount, self.levels, self.start):
+        for widget in (self.project, self.task, self.env, self.mode, self.count, self.account, self.password, self.country_code, self.amount, self.levels, self.start):
             widget.setEnabled(not active)
         self.stop.setEnabled(active)
 
@@ -383,7 +416,9 @@ class Window(QMainWindow):
         process.readyReadStandardError.connect(self.read_errors)
         process.finished.connect(self.finished)
         process.errorOccurred.connect(self.process_error)
-        if task == "register":
+        if self.project.currentData() == 'stock':
+            args = ['-u', str(ROOT / 'stock_worker.py'), '--env', self.env.currentData(), '--count', str(count)]
+        elif task == "register":
             args = ["-u", str(ROOT / "worker.py"), "--env", self.env.currentData(), "--mode", self.mode.currentData(), "--count", str(count)]
         elif task == "hierarchy":
             args = ["-u", str(ROOT / "hierarchy_worker.py"), "--env", self.env.currentData(), "--mode", self.mode.currentData(), "--levels", self.levels.text()]
@@ -415,9 +450,47 @@ class Window(QMainWindow):
         # Raw subprocess stderr may contain credentials/requests; keep it out of the UI.
         self.process.readAllStandardError()
 
+    def enter_stock_captcha(self, event):
+        dialog = QDialog(self)
+        dialog.setWindowTitle('股票後台驗證碼')
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel('OCR 未能登入，請輸入圖片中的四位數字：'))
+        picture = QLabel()
+        pixmap = QPixmap()
+        try:
+            valid = pixmap.loadFromData(base64.b64decode(event['image'], validate=True))
+        except (ValueError, TypeError):
+            valid = False
+        if not valid:
+            self.log.appendPlainText('驗證碼圖片無法顯示，已停止。')
+            self.stop_batch()
+            return
+        picture.setPixmap(pixmap.scaledToWidth(260, Qt.TransformationMode.SmoothTransformation))
+        picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(picture)
+        digits = QLineEdit()
+        digits.setPlaceholderText('4 位數字')
+        digits.setMaxLength(4)
+        digits.setValidator(QRegularExpressionValidator(QRegularExpression('[0-9]{4}'), digits))
+        layout.addWidget(digits)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+        digits.textChanged.connect(lambda: buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(digits.hasAcceptableInput()))
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        if self.process and self.process.state() == QProcess.ProcessState.Running:
+            response = dict(type='captcha_response', request_id=event['request_id'], value=digits.text() if accepted else None)
+            self.process.write((json.dumps(response) + '\n').encode())
+            if not accepted:
+                self.stop_batch()
+
     def handle_event(self, event):
         kind = event["type"]
-        if kind == "file":
+        if kind == 'captcha':
+            self.enter_stock_captcha(event)
+        elif kind == "file":
             self.result_path = Path(event["path"])
             self.log.appendPlainText(f"結果檔：{self.result_path}")
         elif kind == "current":
@@ -532,7 +605,7 @@ if __name__ == "__main__":
         import os
         import runpy
         module = sys.argv[2]
-        if module not in ('worker', 'deposit_worker', 'hierarchy_worker'):
+        if module not in ('worker', 'deposit_worker', 'hierarchy_worker', 'stock_worker'):
             raise SystemExit('不支援的工作程序')
         # Finder launches have no terminal; QProcess still provides pipe FDs.
         if sys.stdin is None:

@@ -6,7 +6,7 @@
 
 ## 本地設定
 
-只讀取工具目錄的 `.env.sit` 或 `.env.qat`，兩個環境彼此獨立。既有本地設定保留不變。新安裝可依 `.env.example` 建立設定檔，至少填入 REGISTER_PASSWORD。
+只讀取工具目錄的 `.env.sit` 或 `.env.qat`，兩個環境彼此獨立。既有本地設定保留不變。新安裝可依 `.env.example` 建立設定檔，新帳號密碼預設 `qa0000`。
 
 可選設定 FRONT_BASE_URL、ADMIN_BASE_URL、REGISTER_EMAIL_DOMAIN、REGISTER_COUNTRY_CODE、REGISTER_INVITATION_CODE、REGISTER_TRADE_PASSWORD。主機留空時使用環境內建網址。國碼由 `/uc/country-list` 對應為前台要求的 countryEnName。
 
@@ -110,7 +110,7 @@ HTTPS 連線先使用系統名稱解析。只有系統回報 DNS 解析失敗、
 
 正式分享包從公開倉庫的 [Releases](https://github.com/qajungyu0908/mini_tool/releases) 下載，不需要 GitHub 帳號或登入。
 
-可分享封裝位於 `release/MiniTool-macOS-1.0.6.zip`，內含 `Mini Tool.app` 與 `START-HERE.txt`。包含 Apple Silicon／Intel 架構，最低設定 macOS 12；目前只在本機 Apple Silicon 驗證。
+可分享封裝位於 `release/MiniTool-macOS-1.0.7.zip`，內含 `Mini Tool.app` 與 `START-HERE.txt`。本版含本機 OCR 原生相依套件，打包為 Apple Silicon（arm64），最低 macOS 13；Intel 需另於 Intel 主機建置。
 
 打包版不需要安裝 Python。對方將 App 放入「應用程式」後開啟即可使用，首次啟動自動帶入建置時工具目錄的 `.env.sit`／`.env.qat`。依提供者設定，本分享包內建這兩份測試環境設定及帳密，公開提供下載；不包含歷史結果或虛擬環境。打包版環境設定預設放在 `~/Library/Application Support/MiniTool/`，可按「開啟設定資料夾」修改。結果 CSV 改存於 `Mini Tool.app` 所在資料夾下的 `results/`，例如 App 放在桌面時，結果就在桌面的 `results/`；可按「開啟結果資料夾」前往。請先將 App 解壓到可寫入的資料夾再執行。更新會補上缺少或空白的設定，保留使用者已有的非空白設定及結果。原始碼透過 command 啟動時仍使用原工具目錄。
 
@@ -126,3 +126,18 @@ HTTPS 連線先使用系統名稱解析。只有系統回報 DNS 解析失敗、
 自 v1.0.6 起，直接匿名查詢公開 GitHub Releases API，不需要 Git、GitHub CLI、GitHub 帳號或 token。已移除「設定 GitHub 授權」介面，不讀取先前的 `.env.update` 或 GitHub 登入。遇到 GitHub 的匿名 API 查詢限制時，會提示稍後重試；網路錯誤不影響註冊、充值功能。啟動時沒有新版或查詢失敗不彈出對話框，手動檢查會顯示結果。
 
 舊 v1.0.3 沒有更新檢查功能，需先手動換成 v1.0.4 或以上，之後才能收到新版提示。
+
+
+## 專案選擇與股票建帳（v1.0.7）
+
+最上方「專案選擇」可切換「交易所／股票」。交易所保留原本 SIT／QAT 的註冊、充值與上下級功能。股票目前只開放已提供的 SIT 後台建帳，數量 1～1000，最多 10 筆併發；不使用交易所的設定或前台註冊 API。
+
+股票使用獨立的 `.env.stock.sit`（格式見 `.env.stock.example`），包括股票後台網址、登入帳密、選填谷歌驗證碼，以及新帳號密碼。分享版會帶入提供者的股票測試設定；這份實際設定仍不加入 Git。交易所 `.env.sit`／`.env.qat` 的預設註冊密碼也改為 `qa0000`，包括新建帳號充值及上下級的新帳號。打包版會將舊預設 `abc123` 更新為 `qa0000`，其他自訂非空白密碼保留。
+
+股票從 `/admin/system/employee/login/captcha` 取得圖片和 captchaId，以本機 ddddocr 數字 OCR 辨識，使用同一 Session 的 multipart 表單登入 `/admin/system/employee/login`，再確認登入狀態。最多 3 次 OCR；只有錯誤碼 10004（圖形驗證碼錯誤）或不合四位數格式才重新取圖。帳密、動態驗證、登入審核等其他錯誤不重試。OCR 仍失敗時會彈出圖片讓使用者輸入，取消則停止；圖片不送到外部 OCR 服務。
+
+整批只登入一次，各工作複製登入 Cookie 到獨立 Session。建帳沿用提供的 `/admin/api/v1/member/test` payload：memberType 1、registerType 1、gecCode CA、空白 invitationCode，帳號為隨機 10 位數，新密碼及確認密碼皆取股票設定（預設 `qa0000`）。建帳 POST 不自動重送。
+
+股票 API 會將手機帳號正規化成 `1-手機號碼`。建帳後用 `usernames` 查詢該會員，核對手機號碼與國碼 +1；表格的 ID 顯示後台可見的 `serial`，CSV 另存系統內部 `id` 及正規化後台帳號。股票報表檔名為 `stock_registration_sit_*.csv`，中文表頭且沒有每筆耗時。
+
+OCR 模型及執行庫已內建於 App，執行端不需安裝 Python、OCR 或額外下載模型。開發端請依更新後的 requirements 安裝相依套件；打包架構取決於目前建置主機，這台產出的 ZIP 為 Apple Silicon 版。

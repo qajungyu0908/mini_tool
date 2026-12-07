@@ -3,9 +3,12 @@ from pathlib import Path
 import plistlib
 import subprocess
 import sys
+import platform
+import importlib.util
 from mini_core.version import APP_VERSION
 
 ROOT = Path(__file__).resolve().parent
+ocr_model = Path(importlib.util.find_spec('ddddocr').origin).parent / 'common.onnx'
 iconset = ROOT / 'build' / 'tool_icon.iconset'
 iconset.mkdir(parents=True, exist_ok=True)
 for size in (16, 32, 128, 256, 512):
@@ -19,15 +22,20 @@ for size in (16, 32, 128, 256, 512):
 icon = ROOT / 'build' / 'tool_icon.icns'
 subprocess.run(['iconutil', '-c', 'icns', str(iconset), '-o', str(icon)], check=True)
 command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--windowed', '--onedir',
-           '--name', 'Mini Tool', '--target-arch', 'universal2',
+           '--name', 'Mini Tool', '--target-arch', platform.machine(),
            '--icon', str(icon),
            '--osx-bundle-identifier', 'local.minitool.desktop',
            '--add-data', str(ROOT / 'tool_icon.jpeg') + ':.',
            '--add-data', str(ROOT / '.env.example') + ':.',
            '--add-data', str(ROOT / '.env.sit') + ':.',
            '--add-data', str(ROOT / '.env.qat') + ':.',
+           '--add-data', str(ROOT / '.env.stock.example') + ':.',
+           '--add-data', str(ROOT / '.env.stock.sit') + ':.',
+           '--add-data', str(ocr_model) + ':ddddocr',
            '--hidden-import', 'worker', '--hidden-import', 'deposit_worker',
-           '--hidden-import', 'hierarchy_worker', '--collect-submodules', 'dns',
+           '--hidden-import', 'hierarchy_worker', '--hidden-import', 'stock_worker',
+           '--collect-submodules', 'dns', '--copy-metadata', 'ddddocr',
+           '--collect-binaries', 'onnxruntime',
            '--distpath', str(ROOT / 'release' / 'app'),
            '--workpath', str(ROOT / 'build' / 'pyinstaller'), '--specpath', str(ROOT / 'build'),
            str(ROOT / 'main.py')]
@@ -37,7 +45,7 @@ app = ROOT / 'release' / 'app' / 'Mini Tool.app'
 info = app / 'Contents' / 'Info.plist'
 with info.open('rb') as file:
     values = plistlib.load(file)
-values.update(CFBundleShortVersionString=APP_VERSION, CFBundleVersion=APP_VERSION, LSMinimumSystemVersion='12.0')
+values.update(CFBundleShortVersionString=APP_VERSION, CFBundleVersion=APP_VERSION, LSMinimumSystemVersion='13.0')
 with info.open('wb') as file:
     plistlib.dump(values, file)
 subprocess.run(['codesign', '--force', '--deep', '--sign', '-', str(app)], check=True)

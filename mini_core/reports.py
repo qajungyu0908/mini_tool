@@ -2,6 +2,7 @@
 import csv
 
 HEADINGS = {
+    'project': '專案', 'internal_id': '系統編號', 'backend_account': '後台帳號',
     'index': '序號', 'environment': '環境', 'task': '執行功能', 'mode': '帳號類型',
     'country_code': '國碼', 'member_id': '會員編號', 'account': '帳號',
     'password': '密碼', 'status': '狀態', 'message': '說明', 'depth': '下級層數',

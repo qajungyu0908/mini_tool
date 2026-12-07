@@ -13,3 +13,4 @@ release/
 *.csv
 .env.*
 !.env.example
+!.env.stock.example
