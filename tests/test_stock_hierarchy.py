@@ -22,14 +22,14 @@ class StockHierarchyTests(unittest.TestCase):
     tearDown = test_stock.StockTests.tearDown
     login = test_stock.StockTests.login
 
-    def run_chain(self, levels=20, stop_after_binding=None):
+    def run_chain(self, levels=20, stop_after_binding=None, mode='phone'):
         cookies = self.login()
-        service = StockRegistration(self.settings, cookies, self.stopped)
+        service = StockRegistration(self.settings, cookies, self.stopped, mode=mode)
         saved, checkpoints, events = [], [], []
         self.server.barrier = threading.Barrier(10) if levels >= 9 else None
 
         def operation(index):
-            account = str(2000000000 + index)
+            account = f'qa{index:08x}@qa.qa' if mode == 'email' else str(2000000000 + index)
             row = dict(index=index, account=account, password='qa0000', status='待確認', message='')
             try:
                 member = service.create(account)
@@ -76,6 +76,13 @@ class StockHierarchyTests(unittest.TestCase):
         for value in ('0', '21', 'abc', ''):
             with self.assertRaises(ValueError):
                 levels_value(value)
+
+    def test_email_hierarchy_uses_parent_email_and_creates_only_email_accounts(self):
+        result, rows, _, _ = self.run_chain(2, mode='email')
+        self.assertEqual(result[:2], (3, 0))
+        self.assertTrue(all(row['backend_account'].endswith('@qa.qa') for row in rows))
+        self.assertTrue(all(payload['registerType']==2 and 'gecCode' not in payload for payload in self.server.creates))
+        self.assertEqual([payload['agentUsername'] for payload in self.server.patches], [row['backend_account'] for row in rows[:-1]])
 
     def test_patch_failure_stops_following_writes_and_retains_all_accounts(self):
         self.server.fail_patch_at = 2
@@ -154,7 +161,7 @@ class StockHierarchyGuiTests(unittest.TestCase):
                 while window.process.state() != main.QProcess.ProcessState.NotRunning and time.monotonic()<deadline:
                     self.app.processEvents();time.sleep(0.005)
                 self.app.processEvents()
-                self.assertEqual(json.loads((root/'args.json').read_text()), ['--env','sit','--levels','1'])
+                self.assertEqual(json.loads((root/'args.json').read_text()), ['--env','sit','--mode','phone','--levels','1'])
                 self.assertEqual(window.table.rowCount(), 2)
                 self.assertEqual(window.table.item(0, 1).text(), '111')
                 self.assertEqual(window.table.item(0, 2).text(), '1-1111111111')

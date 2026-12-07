@@ -313,7 +313,9 @@ class Window(QMainWindow):
         self.task.addItem('後台建立測試帳號' if stock else '帳號註冊', 'register')
         self.env.addItem('SIT', 'sit')
         if stock:
-            self.mode.addItem('後台測試帳號', 'test')
+            self.mode.addItem('郵箱註冊', 'email')
+            self.mode.addItem('手機註冊', 'phone')
+            self.mode.setCurrentIndex(1)
             self.task.addItem('建立上下級帳號', 'hierarchy')
         else:
             self.env.addItem('QAT', 'qat')
@@ -335,7 +337,7 @@ class Window(QMainWindow):
         if not stock:
             self.mode.setItemText(0, "郵箱登入" if existing else "郵箱註冊")
             self.mode.setItemText(1, "手機登入" if existing else "手機註冊")
-        self.form.setRowVisible(self.mode, not stock)
+        self.form.setRowVisible(self.mode, True)
         deposit = task in ("deposit_existing", "deposit_new")
         self.form.setRowVisible(self.count, task in ("register", "deposit_new"))
         self.form.setRowVisible(self.levels, task == "hierarchy")
@@ -429,7 +431,7 @@ class Window(QMainWindow):
         process.finished.connect(self.finished)
         process.errorOccurred.connect(self.process_error)
         if self.project.currentData() == 'stock':
-            args = ['-u', str(ROOT / 'stock_worker.py'), '--env', self.env.currentData()]
+            args = ['-u', str(ROOT / 'stock_worker.py'), '--env', self.env.currentData(), '--mode', self.mode.currentData()]
             args += ['--levels', self.levels.text()] if task == 'hierarchy' else ['--count', str(count)]
         elif task == "register":
             args = ["-u", str(ROOT / "worker.py"), "--env", self.env.currentData(), "--mode", self.mode.currentData(), "--count", str(count)]

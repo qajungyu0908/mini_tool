@@ -81,12 +81,19 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({})
         elif self.path == stock.CREATE:
             payload = json.loads(body)
+            if payload.get('registerType') == 2 and 'gecCode' in payload:
+                self.reply(code=400, status=400)
+                return
             with server.lock:
                 server.creates.append(payload)
                 number = len(server.creates)
                 server.active += 1
                 server.peak = max(server.peak, server.active)
-                server.members[payload['username']] = dict(id=number, serial=700000+number, username='1-'+payload['username'], mobile=payload['username'], areaCode='+1')
+                phone = payload.get('registerType') == 1
+                server.members[payload['username']] = dict(id=number, serial=700000+number,
+                    username='1-'+payload['username'] if phone else payload['username'],
+                    mobile=payload['username'] if phone else '', mail='' if phone else payload['username'],
+                    areaCode='+1' if phone else '')
             if server.barrier and number <= 10:
                 server.barrier.wait(timeout=5)
             time.sleep(0.03)
@@ -213,6 +220,41 @@ class StockTests(unittest.TestCase):
             stock.StockRegistration(self.settings, cookies, self.stopped).create('1234567890')
         self.assertEqual(len(self.server.creates), 1)
 
+    def test_email_creation_matches_provided_payload_without_country_code(self):
+        cookies = self.login()
+        service = stock.StockRegistration(self.settings, cookies, self.stopped, mode='email')
+        member = service.create('qa01234567@qa.qa')
+        self.assertEqual(member['username'], 'qa01234567@qa.qa')
+        self.assertEqual(self.server.creates[0], dict(memberType=1, registerType=2,
+                         username='qa01234567@qa.qa', password='qa0000', confirmPassword='qa0000', invitationCode=''))
+        self.assertEqual(len(self.server.logins), 1)
+
+    def test_worker_email_batch_reports_type_and_omits_phone_country(self):
+        import stock_worker
+        release_stdin = threading.Event()
+        class Input:
+            def __iter__(self):
+                release_stdin.wait(8)
+                return iter([])
+        real_login = stock.login
+        def login(settings, stopped, notify, manual):
+            return real_login(settings, stopped, notify, manual, ocr_factory=lambda: lambda _: '0123')
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                out = io.StringIO()
+                with patch.object(stock_worker, 'DATA_ROOT', Path(tmp)), patch.object(stock_worker, 'load_settings', return_value=self.settings), patch.object(stock_worker, 'login', side_effect=login), patch('sys.stdin', Input()), patch('sys.argv', ['stock_worker', '--env', 'sit', '--mode', 'email', '--count', '3']), contextlib.redirect_stdout(out):
+                    stock_worker.main()
+                events = [json.loads(line) for line in out.getvalue().splitlines()]
+                self.assertEqual(next(e for e in events if e['type']=='done')['success'], 3)
+                path = Path(next(e['path'] for e in events if e['type']=='file'))
+                with path.open(encoding='utf-8-sig') as file:
+                    rows = list(csv.DictReader(file))
+                self.assertEqual(len({row['帳號'] for row in rows}), 3)
+                self.assertTrue(all(row['帳號類型']=='郵箱' and row['國碼']=='' and row['帳號'].endswith('@qa.qa') for row in rows))
+                self.assertTrue(all(payload['registerType']==2 and 'gecCode' not in payload for payload in self.server.creates))
+            finally:
+                release_stdin.set()
+
     def test_worker_registers_twelve_with_one_login_ten_way_concurrency_and_chinese_csv(self):
         import stock_worker
         self.server.barrier = threading.Barrier(10)
@@ -237,7 +279,7 @@ class StockTests(unittest.TestCase):
                 path = Path(next(event['path'] for event in events if event['type'] == 'file'))
                 with path.open(encoding='utf-8-sig') as file:
                     reader = csv.DictReader(file)
-                    self.assertEqual(reader.fieldnames, ['序號', '專案', '環境', '會員編號', '系統編號', '國碼', '帳號', '後台帳號', '密碼', '狀態', '說明'])
+                    self.assertEqual(reader.fieldnames, ['序號', '專案', '環境', '帳號類型', '會員編號', '系統編號', '國碼', '帳號', '後台帳號', '密碼', '狀態', '說明'])
                     rows = list(reader)
                 self.assertEqual(len(rows), 12)
                 self.assertEqual(len({row['帳號'] for row in rows}), 12)
@@ -261,7 +303,11 @@ class StockGuiTests(unittest.TestCase):
             self.assertEqual(window.project.currentData(), 'stock')
             self.assertEqual(window.task.count(), 2)
             self.assertEqual(window.env.count(), 1)
-            self.assertEqual(window.mode.currentData(), 'test')
+            self.assertEqual(window.mode.currentData(), 'phone')
+            self.assertEqual(window.mode.count(), 2)
+            self.assertTrue(window.form.isRowVisible(window.mode))
+            window.mode.setCurrentIndex(0)
+            self.assertEqual(window.mode.currentData(), 'email')
             window.busy(True)
             self.assertFalse(window.project.isEnabled())
             window.busy(False)

@@ -32,6 +32,7 @@ class StockSettings:
     password: str = field(repr=False)
     google_code: str = field(default='', repr=False)
     register_password: str = field(default='qa0000', repr=False)
+    email_domain: str = 'qa.qa'
 
 
 def load_settings(root=DATA_ROOT, env='sit'):
@@ -49,9 +50,12 @@ def load_settings(root=DATA_ROOT, env='sit'):
     if not username or not password:
         raise ValueError('請設定 STOCK_ADMIN_USERNAME 與 STOCK_ADMIN_PASSWORD。')
     register_password = values.get('STOCK_REGISTER_PASSWORD') or 'qa0000'
+    email_domain = (values.get('STOCK_REGISTER_EMAIL_DOMAIN') or 'qa.qa').strip().lower()
+    if not re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+', email_domain):
+        raise ValueError('STOCK_REGISTER_EMAIL_DOMAIN 必須是有效網域，例如 qa.qa。')
     # Keep the common error redactor aware of this project's credentials.
     os.environ.update(STOCK_ADMIN_PASSWORD=password, STOCK_REGISTER_PASSWORD=register_password)
-    return StockSettings(base, username, password, values.get('STOCK_ADMIN_GOOGLE_CODE') or '', register_password)
+    return StockSettings(base, username, password, values.get('STOCK_ADMIN_GOOGLE_CODE') or '', register_password, email_domain)
 
 
 def decode_image(value):
@@ -172,17 +176,22 @@ def login(settings, stopped, notify=lambda _: None, manual=None, ocr_factory=Dig
 
 
 class StockRegistration:
-    def __init__(self, settings, cookies, stopped):
+    def __init__(self, settings, cookies, stopped, mode='phone'):
+        if mode not in ('email', 'phone'):
+            raise ValueError('股票帳號類型必須為郵箱或手機。')
         self.settings, self.cookies, self.stopped = settings, cookies, stopped
+        self.mode = mode
 
     def create(self, account):
         if self.stopped.is_set():
             raise StockStopped('已停止，尚未建立帳號。')
         with ApiSession(self.settings.base_url, 'zh_CN') as api:
             api.cookies.update(self.cookies.copy())
-            payload = dict(memberType=1, registerType=1, username=account,
-                           password=self.settings.register_password, gecCode='CA',
+            payload = dict(memberType=1, registerType=2 if self.mode == 'email' else 1, username=account,
+                           password=self.settings.register_password,
                            confirmPassword=self.settings.register_password, invitationCode='')
+            if self.mode == 'phone':
+                payload['gecCode'] = 'CA'
             data = checked(api.post(CREATE, json=payload), '股票後台建立帳號').get('data')
             if isinstance(data, dict) and data.get('id') and data.get('serial') and data.get('username'):
                 return data
@@ -199,7 +208,8 @@ class StockRegistration:
             rows = result.get('content', []) if isinstance(result, dict) else []
             # Phone accounts are canonicalized as "1-<mobile>" by this API.
             matches = [row for row in rows if str(row.get('username')) == account or
-                       (str(row.get('mobile')) == account and str(row.get('areaCode', '')).lstrip('+') == '1')]
+                       (self.mode == 'phone' and str(row.get('mobile')) == account and str(row.get('areaCode', '')).lstrip('+') == '1') or
+                       (self.mode == 'email' and str(row.get('mail', '')).lower() == account.lower())]
             if len(matches) == 1 and matches[0].get('id') and matches[0].get('serial'):
                 return matches[0]
             if attempt + 1 < attempts:

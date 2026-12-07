@@ -110,7 +110,7 @@ HTTPS 連線先使用系統名稱解析。只有系統回報 DNS 解析失敗、
 
 正式分享包從公開倉庫的 [Releases](https://github.com/qajungyu0908/mini_tool/releases) 下載，不需要 GitHub 帳號或登入。
 
-可分享封裝位於 `release/MiniTool-macOS-1.0.10.zip`，內含 `Mini Tool.app` 與 `START-HERE.txt`。本版含本機 OCR 原生相依套件，打包為 Apple Silicon（arm64），最低 macOS 13；Intel 需另於 Intel 主機建置。
+可分享封裝位於 `release/MiniTool-macOS-1.0.11.zip`，內含 `Mini Tool.app` 與 `START-HERE.txt`。本版含本機 OCR 原生相依套件，打包為 Apple Silicon（arm64），最低 macOS 13；Intel 需另於 Intel 主機建置。
 
 打包版不需要安裝 Python。對方將 App 放入「應用程式」後開啟即可使用，首次啟動自動帶入建置時工具目錄的 `.env.sit`／`.env.qat`。依提供者設定，本分享包內建這兩份測試環境設定及帳密，公開提供下載；不包含歷史結果或虛擬環境。打包版環境設定預設放在 `~/Library/Application Support/MiniTool/`，可按「開啟設定資料夾」修改。結果 CSV 改存於 `Mini Tool.app` 所在資料夾下的 `results/`，例如 App 放在桌面時，結果就在桌面的 `results/`；可按「開啟結果資料夾」前往。請先將 App 解壓到可寫入的資料夾再執行。更新會補上缺少或空白的設定，保留使用者已有的非空白設定及結果。原始碼透過 command 啟動時仍使用原工具目錄。
 
@@ -136,7 +136,7 @@ HTTPS 連線先使用系統名稱解析。只有系統回報 DNS 解析失敗、
 
 股票從 `/admin/system/employee/login/captcha` 取得圖片和 captchaId，以本機 ddddocr 數字 OCR 辨識，使用同一 Session 的 multipart 表單登入 `/admin/system/employee/login`，再確認登入狀態。最多 10 次 OCR；只有錯誤碼 10004（圖形驗證碼錯誤）或不合四位數格式才重新取圖。帳密、動態驗證、登入審核等其他錯誤不重試。OCR 仍失敗時會彈出圖片讓使用者輸入，取消則停止；圖片不送到外部 OCR 服務。
 
-整批只登入一次，各工作複製登入 Cookie 到獨立 Session。建帳沿用提供的 `/admin/api/v1/member/test` payload：memberType 1、registerType 1、gecCode CA、空白 invitationCode，帳號為隨機 10 位數，新密碼及確認密碼皆取股票設定（預設 `qa0000`）。建帳 POST 不自動重送。
+整批只登入一次，各工作複製登入 Cookie 到獨立 Session。建帳沿用 `/admin/api/v1/member/test`，memberType 為 1、invitationCode 留空。手機使用 registerType 1 與 gecCode CA，帳號為隨機 10 位數；郵箱使用 registerType 2，不帶 gecCode，帳號為 10 碼前綴加設定的郵箱網域。新密碼及確認密碼皆取股票設定（預設 `qa0000`）。建帳 POST 不自動重送。
 
 股票 API 會將手機帳號正規化成 `1-手機號碼`。建帳後用 `usernames` 查詢該會員，核對手機號碼與國碼 +1；表格的 ID 顯示後台可見的 `serial`，CSV 另存系統內部 `id` 及正規化後台帳號。股票報表檔名為 `stock_registration_sit_*.csv`，中文表頭且沒有每筆耗時。
 
@@ -162,4 +162,11 @@ App 版會顯示「下載更新／網頁下載／稍後」。工具內下載會�
 
 App 所在資料夾需可寫入，請先解壓並移到應用程式或其他可寫入的資料夾；唯讀磁碟或 App Translocation 路徑會顯示提示並保留舊版。以原始碼啟動時仍使用網頁下載，不會覆蓋 Git 工作目錄。
 
-v1.0.9 與更早版本沒有工具內自動安裝功能，需先手動安裝 v1.0.10 一次；之後的更新才可全程由工具完成。
+v1.0.9 與更早版本沒有工具內自動安裝功能，需先手動安裝 v1.0.10 或更新版本一次；之後的更新才可全程由工具完成。
+
+
+## 股票郵箱／手機帳號（v1.0.11）
+
+股票「帳號類型」可選郵箱註冊或手機註冊，預設保留手機。一般批次建帳及上下級建帳都使用所選類型，上下級同一批次全部使用相同帳號類型，仍最多 10 筆併發建帳。郵箱後台帳號就是郵箱字串；手機後台帳號為 `1-手機號碼`，設定上級皆使用後台回傳的完整帳號。
+
+郵箱自動產生 `qa` 加 8 碼十六進位字串，再接 `@qa.qa`；可在 `.env.stock.sit` 設定 `STOCK_REGISTER_EMAIL_DOMAIN` 修改網域。手機維持原本隨機 10 位數、CA 國碼 +1 的方式。股票 CSV 增加中文「帳號類型」欄位，郵箱的國碼留空，手機為 1，避免郵箱被誤加手機前綴。
