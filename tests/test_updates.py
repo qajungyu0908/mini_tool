@@ -112,7 +112,8 @@ class UpdateGuiTests(unittest.TestCase):
                 gate.set()
                 self.drain(lambda: controller.thread is None)
                 box.return_value.exec.assert_called_once()
-                self.assertEqual(open_url.call_args.args[0].toString(), updates.RELEASES_URL + '/download/v9.0.0/MiniTool-macOS-9.0.0.zip')
+                open_url.assert_not_called()
+                self.assertEqual([call.args[0] for call in box.return_value.addButton.call_args_list], ['稍後'])
                 self.assertTrue(window.check_updates.isEnabled())
             with patch('mini_core.update_ui.check_latest', return_value=None), patch('mini_core.update_ui.QMessageBox') as box:
                 controller.check(manual=False)
@@ -182,6 +183,7 @@ class UpdateGuiTests(unittest.TestCase):
                 box.return_value.addButton.side_effect = [accept, object(), object()]
                 box.return_value.clickedButton.return_value = accept
                 window.updater.handle_result(('ok', release))
+                self.assertEqual([call.args[0] for call in box.return_value.addButton.call_args_list], ['下載更新', '稍後'])
                 download.assert_called_once_with(release)
                 browser.assert_not_called()
         finally:
@@ -202,11 +204,21 @@ class UpdateGuiTests(unittest.TestCase):
                 window.updater.start_download(ReleaseInfo('1.0.11', 'unused', 'a'*64, 1234))
                 self.assertTrue(window.updater.installing)
                 self.assertFalse(window.start.isEnabled())
+                self.assertFalse(window.update_progress.isHidden())
+                self.assertEqual(window.update_progress.value(), 0)
+                window.updater.download_progress(74)
+                self.assertEqual(window.update_progress.value(), 74)
+                self.assertEqual(window.update_progress.text(), '下載更新：74%')
+                self.assertEqual(window.check_updates.text(), '取消下載')
+                window.updater.download_progress(100)
+                self.assertEqual(window.update_progress.value(), 100)
+                self.assertIn('正在解壓與檢查', window.update_progress.text())
                 self.app.processEvents()
                 self.assertTrue(window.updater.download_thread.isRunning())
                 gate.set()
                 self.drain(lambda: window.updater.download_thread is None)
                 self.assertFalse(window.updater.installing)
+                self.assertTrue(window.update_progress.isHidden())
                 self.assertTrue(window.start.isEnabled())
                 self.assertEqual(window.check_updates.text(), '安裝更新')
                 self.assertIs(window.updater.pending, ready)
@@ -232,6 +244,7 @@ class UpdateGuiTests(unittest.TestCase):
                 self.drain(lambda: window.updater.download_thread is None)
                 offer.assert_not_called()
                 self.assertIsNone(window.updater.pending)
+                self.assertTrue(window.update_progress.isHidden())
                 self.assertTrue(window.start.isEnabled())
                 self.assertIn('已取消', window.log.toPlainText())
         finally:

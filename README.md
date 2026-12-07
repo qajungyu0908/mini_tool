@@ -110,16 +110,16 @@ HTTPS 連線先使用系統名稱解析。只有系統回報 DNS 解析失敗、
 
 正式分享包從公開倉庫的 [Releases](https://github.com/qajungyu0908/mini_tool/releases) 下載，不需要 GitHub 帳號或登入。
 
-可分享封裝位於 `release/MiniTool-macOS-1.0.11.zip`，內含 `Mini Tool.app` 與 `START-HERE.txt`。本版含本機 OCR 原生相依套件，打包為 Apple Silicon（arm64），最低 macOS 13；Intel 需另於 Intel 主機建置。
+可分享封裝位於 `release/MiniTool-macOS-1.0.12.zip`，解壓後固定為 `MiniTool-macOS/`，內含 `Mini Tool.app` 與 `START-HERE.txt`；版本號只保留在 ZIP 檔名與工具內。工具內更新只替換 App，既有帶版號的外層資料夾不會自動更名，可自行改名並保留其中的 `results/`。本版含本機 OCR 原生相依套件，打包為 Apple Silicon（arm64），最低 macOS 13；Intel 需另於 Intel 主機建置。
 
 打包版不需要安裝 Python。對方將 App 放入「應用程式」後開啟即可使用，首次啟動自動帶入建置時工具目錄的 `.env.sit`／`.env.qat`。依提供者設定，本分享包內建這兩份測試環境設定及帳密，公開提供下載；不包含歷史結果或虛擬環境。打包版環境設定預設放在 `~/Library/Application Support/MiniTool/`，可按「開啟設定資料夾」修改。結果 CSV 改存於 `Mini Tool.app` 所在資料夾下的 `results/`，例如 App 放在桌面時，結果就在桌面的 `results/`；可按「開啟結果資料夾」前往。請先將 App 解壓到可寫入的資料夾再執行。更新會補上缺少或空白的設定，保留使用者已有的非空白設定及結果。原始碼透過 command 啟動時仍使用原工具目錄。
 
-重新建置：先於開發虛擬環境安裝 PyInstaller 6.x，再執行 `.venv/bin/python build_macos.py`。App 使用本機 ad-hoc 簽章，目前尚未提供 Developer ID 簽章及 Apple 公證；使用者應依包內說明與 [Apple 官方說明](https://support.apple.com/zh-tw/102445) 處理首次開啟。
+重新建置：先於開發虛擬環境安裝 PyInstaller 6.x，再執行 `.venv/bin/python build_macos.py`，會自動產生 App 與 `release/MiniTool-macOS-版本號.zip`；每次從乾淨暫存目錄建立封裝，只放入 App 與使用說明。App 使用本機 ad-hoc 簽章，目前尚未提供 Developer ID 簽章及 Apple 公證；使用者應依包內說明與 [Apple 官方說明](https://support.apple.com/zh-tw/102445) 處理首次開啟。
 
 
 ## 檢查更新（v1.0.4 起）
 
-啟動視窗約 1 秒後，背景查詢 GitHub Releases 的最新正式版本一次；開著時不定時輪詢。也可隨時按右上「檢查更新」，或使用「更新」選單。若新版號較大且有已上傳完成的 `MiniTool-macOS-版本號.zip`，App 版可選「下載更新」，直接在工具內下載並解壓；完成後按「重新啟動並更新」，由更新程序等舊版退出後替換並開啟新版。也可選網頁下載，不需要登入 GitHub。
+啟動視窗約 1 秒後，背景查詢 GitHub Releases 的最新正式版本一次；開著時不定時輪詢。也可隨時按右上「檢查更新」，或使用「更新」選單。若新版號較大且有已上傳完成的 `MiniTool-macOS-版本號.zip`，App 版可選「下載更新」，直接在工具內下載並解壓；完成後按「重新啟動並更新」，由更新程序等舊版退出後替換並開啟新版。更新提示只提供「下載更新」與「稍後」，不需要登入 GitHub。下載期間顯示獨立進度條、百分比及取消按鈕；下載達 100% 後顯示「下載完成，正在解壓與檢查…」，通過檢查才提供安裝。原始碼執行或缺少校驗資訊時，僅顯示無法使用工具內更新的說明。
 
 目前版號只需修改 `mini_core/version.py` 的 `APP_VERSION`，介面、更新判斷及打包的兩個版本欄位會一起使用。發布時 Tag 使用 `v版本號`，ZIP 名稱使用 `MiniTool-macOS-版本號.zip`，並設為最新正式 Release。草稿、預覽版及沒有 macOS ZIP 的版本不會提供下載提示。
 

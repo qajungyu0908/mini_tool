@@ -147,16 +147,13 @@ class UpdateController(QObject):
             box = QMessageBox(self.window)
             box.setWindowTitle('發現新版本')
             box.setTextFormat(Qt.TextFormat.PlainText)
-            detail = '可直接在工具內下載，完成後重新啟動並自動替換舊版。' if automatic else '前往瀏覽器下載新版，無需 GitHub 帳號或登入。'
+            detail = '可直接在工具內下載，完成後重新啟動並自動替換舊版。' if automatic else '目前執行方式或此版本的校驗資訊不支援工具內更新。請使用正式 App 版本與完整的更新封裝。'
             box.setText(f'目前版本：v{APP_VERSION}\n最新版本：v{value.version}\n\n{detail}')
             install = box.addButton('下載更新', QMessageBox.ButtonRole.AcceptRole) if automatic else None
-            browser = box.addButton('網頁下載' if automatic else '前往下載', QMessageBox.ButtonRole.ActionRole)
             box.addButton('稍後', QMessageBox.ButtonRole.RejectRole)
             box.exec()
             if install is not None and box.clickedButton() == install:
                 self.start_download(value)
-            elif box.clickedButton() == browser:
-                QDesktopServices.openUrl(QUrl(value.download_url))
 
     def require_idle(self):
         if self.batch_running():
@@ -169,12 +166,16 @@ class UpdateController(QObject):
             return
         target = application_bundle()
         if target is None:
-            QDesktopServices.openUrl(QUrl(release.download_url))
+            QMessageBox.information(self.window, '下載更新', '請使用正式 App 版本進行工具內更新。')
             return
         if self.pending:
             discard(self.pending)
             self.pending = None
         self.set_installing(True)
+        self.window.update_progress.setRange(0, 100)
+        self.window.update_progress.setValue(0)
+        self.window.update_progress.setFormat('下載更新：%p%')
+        self.window.update_progress.show()
         self.window.log.appendPlainText(f'[更新] 正在下載 v{release.version}，完成後自動解壓與檢查。')
         self.download_thread = DownloadThread(release, target, self.window)
         self.download_thread.progress.connect(self.download_progress)
@@ -185,7 +186,14 @@ class UpdateController(QObject):
     @Slot(int)
     def download_progress(self, percent):
         if self.download_thread and not self.download_thread.isInterruptionRequested():
-            self.button.setText(f'取消下載（{percent}%）' if percent < 100 else '取消準備更新')
+            percent = max(0, min(100, percent))
+            if percent < 100:
+                self.window.update_progress.setValue(percent)
+                self.button.setText('取消下載')
+            else:
+                self.window.update_progress.setValue(100)
+                self.window.update_progress.setFormat('下載完成，正在解壓與檢查…')
+                self.button.setText('取消準備更新')
 
     @Slot()
     def download_finished(self):
@@ -195,6 +203,7 @@ class UpdateController(QObject):
             discard(value)
             status, value = 'cancelled', '已取消下載更新。'
         thread.deleteLater()
+        self.window.update_progress.hide()
         self.set_installing(False)
         if status == 'ok':
             self.pending = value

@@ -5,6 +5,8 @@ import subprocess
 import sys
 import platform
 import importlib.util
+import shutil
+import tempfile
 from mini_core.version import APP_VERSION
 
 ROOT = Path(__file__).resolve().parent
@@ -50,3 +52,18 @@ with info.open('wb') as file:
     plistlib.dump(values, file)
 subprocess.run(['codesign', '--force', '--deep', '--sign', '-', str(app)], check=True)
 subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True)
+
+# Keep the extracted directory stable across releases; only the ZIP is versioned.
+# Stage a fresh folder so previous results/settings cannot enter the release ZIP.
+archive = ROOT / 'release' / f'MiniTool-macOS-{APP_VERSION}.zip'
+with tempfile.TemporaryDirectory(prefix='minitool-package-', dir=ROOT / 'build') as temporary:
+    package = Path(temporary) / 'MiniTool-macOS'
+    package.mkdir()
+    subprocess.run(['ditto', str(app), str(package / app.name)], check=True)
+    instructions = (ROOT / 'packaging' / 'START-HERE.txt').read_text(encoding='utf-8')
+    (package / 'START-HERE.txt').write_text(instructions.replace('{VERSION}', APP_VERSION), encoding='utf-8')
+    staged_zip = Path(temporary) / archive.name
+    subprocess.run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent',
+                    str(package), str(staged_zip)], check=True)
+    shutil.move(str(staged_zip), str(archive))
+print(f'分享封裝：{archive}')
