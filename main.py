@@ -31,6 +31,8 @@ def brief_result(event):
         prefix = '最上級 · ' if depth == 0 else f'第 {depth} 層 · '
     message = str(event.get('message', ''))
     if event.get('status') == '成功':
+        if event.get('project') == '股票' and 'depth' in event:
+            return prefix + ('建立成功' if int(event['depth']) == 0 else '上級設定成功')
         if event.get('deposit_status') == '成功' or event.get('order_status') == 'SUCCESS' or '充值成功' in message:
             return prefix + '充值成功'
         return prefix + ('建立成功' if prefix else '註冊成功')
@@ -312,6 +314,7 @@ class Window(QMainWindow):
         self.env.addItem('SIT', 'sit')
         if stock:
             self.mode.addItem('後台測試帳號', 'test')
+            self.task.addItem('建立上下級帳號', 'hierarchy')
         else:
             self.env.addItem('QAT', 'qat')
             self.mode.addItem('郵箱註冊', 'email')
@@ -337,12 +340,16 @@ class Window(QMainWindow):
         self.form.setRowVisible(self.count, task in ("register", "deposit_new"))
         self.form.setRowVisible(self.levels, task == "hierarchy")
         self.form.setRowVisible(self.hierarchy_hint, task == "hierarchy")
+        self.hierarchy_hint.setText(
+            '先以 10 筆併發建立帳號，再逐層以上級完整帳號設定關係。\n輸入 20：最上級 + 20 個下級，共 21 個帳號。'
+            if stock else
+            '先以 10 筆併發建立帳號，再由後台逐筆綁定上下級。\n輸入 20：最上級 + 20 個下級，共 21 個帳號。')
         self.form.labelForField(self.count).setText("新建帳號數量" if task == "deposit_new" else "註冊數量")
         self.form.setRowVisible(self.account, existing)
         self.form.setRowVisible(self.password, existing)
         self.form.setRowVisible(self.country_code, existing and self.mode.currentData() == "phone")
-        self.form.setRowVisible(self.deposit_hint, deposit or task == "hierarchy")
-        self.form.setRowVisible(self.amount, deposit or task == "hierarchy")
+        self.form.setRowVisible(self.deposit_hint, not stock and (deposit or task == "hierarchy"))
+        self.form.setRowVisible(self.amount, not stock and (deposit or task == "hierarchy"))
         self.form.labelForField(self.amount).setText("每個帳號充值金額" if task == "hierarchy" else ("每筆充值金額" if task == "deposit_new" else "充值金額"))
         self.amount.setPlaceholderText("選填，留空不充值；上限 999999 USDT" if task == "hierarchy" else "上限 999999 USDT，留空預設 100")
         self.deposit_hint.setText(
@@ -350,7 +357,7 @@ class Window(QMainWindow):
             if task == "hierarchy" else
             "人工入款 · USDT (TRC20) · TxId 1\n完成後台充值審核，核對前台餘額、充值紀錄與流水。")
         self.start.setText("開始註冊" if task == "register" else ("建立上下級帳號" if task == "hierarchy" else "開始充值驗證"))
-        if stock:
+        if stock and task == 'register':
             self.start.setText('開始建立帳號')
         self.stop.setText("停止後續註冊" if task == "register" else "停止後續步驟")
         if task == "register":
@@ -384,7 +391,7 @@ class Window(QMainWindow):
             count = int(self.count.text())
         else:
             count = 1
-        if task in ("deposit_existing", "deposit_new") or (task == "hierarchy" and self.amount.text().strip()):
+        if self.project.currentData() != 'stock' and (task in ("deposit_existing", "deposit_new") or (task == "hierarchy" and self.amount.text().strip())):
             try:
                 parse_amount(self.amount.text())
             except ValueError as exc:
@@ -417,7 +424,8 @@ class Window(QMainWindow):
         process.finished.connect(self.finished)
         process.errorOccurred.connect(self.process_error)
         if self.project.currentData() == 'stock':
-            args = ['-u', str(ROOT / 'stock_worker.py'), '--env', self.env.currentData(), '--count', str(count)]
+            args = ['-u', str(ROOT / 'stock_worker.py'), '--env', self.env.currentData()]
+            args += ['--levels', self.levels.text()] if task == 'hierarchy' else ['--count', str(count)]
         elif task == "register":
             args = ["-u", str(ROOT / "worker.py"), "--env", self.env.currentData(), "--mode", self.mode.currentData(), "--count", str(count)]
         elif task == "hierarchy":
@@ -513,7 +521,9 @@ class Window(QMainWindow):
                 detail = str(value)
                 if key == "message":
                     value = brief_result(event)
-                if key == "account" and value and event.get("country_code"):
+                if key == 'account' and event.get('project') == '股票' and event.get('backend_account'):
+                    value = event['backend_account']
+                elif key == "account" and value and event.get("country_code"):
                     value = f"+{event['country_code']} {value}"
                 item = QTableWidgetItem(str(value))
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)

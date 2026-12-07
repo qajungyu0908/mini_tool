@@ -183,16 +183,24 @@ class StockRegistration:
                            password=self.settings.register_password, gecCode='CA',
                            confirmPassword=self.settings.register_password, invitationCode='')
             data = checked(api.post(CREATE, json=payload), '股票後台建立帳號').get('data')
-            if isinstance(data, dict) and data.get('id') and data.get('serial'):
+            if isinstance(data, dict) and data.get('id') and data.get('serial') and data.get('username'):
                 return data
             # Query the account just created; never repeat the create POST.
-            for attempt in range(3):
-                result = checked(api.get(MEMBERS, params={'usernames': account, 'pageNo': 1, 'pageSize': 20}), '查詢股票新建會員').get('data') or {}
-                rows = result.get('content', []) if isinstance(result, dict) else []
-                matches = [row for row in rows if str(row.get('username')) == account or
-                           (str(row.get('mobile')) == account and str(row.get('areaCode', '')).lstrip('+') == '1')]
-                if len(matches) == 1 and matches[0].get('id') and matches[0].get('serial'):
-                    return matches[0]
-                if attempt < 2:
-                    time.sleep(0.4)
-            raise ValueError('帳號已建立，但會員編號尚未確認；請查詢後台，不要重複建帳。')
+            return self.find_member(account, api=api)
+
+    def find_member(self, account, *, api=None, attempts=3):
+        if api is None:
+            with ApiSession(self.settings.base_url, 'zh_CN') as api:
+                api.cookies.update(self.cookies.copy())
+                return self.find_member(account, api=api, attempts=attempts)
+        for attempt in range(attempts):
+            result = checked(api.get(MEMBERS, params={'usernames': account, 'pageNo': 1, 'pageSize': 20}), '查詢股票新建會員').get('data') or {}
+            rows = result.get('content', []) if isinstance(result, dict) else []
+            # Phone accounts are canonicalized as "1-<mobile>" by this API.
+            matches = [row for row in rows if str(row.get('username')) == account or
+                       (str(row.get('mobile')) == account and str(row.get('areaCode', '')).lstrip('+') == '1')]
+            if len(matches) == 1 and matches[0].get('id') and matches[0].get('serial'):
+                return matches[0]
+            if attempt + 1 < attempts:
+                time.sleep(0.4)
+        raise ValueError('帳號已建立，但會員編號尚未確認；請查詢後台，不要重複建帳。')

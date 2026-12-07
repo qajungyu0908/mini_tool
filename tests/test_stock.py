@@ -51,7 +51,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == stock.MEMBERS:
             username = parse_qs(urlsplit(self.path).query)['usernames'][0]
             with server.lock:
-                row = server.members.get(username)
+                row = next((row for row in server.members.values() if row['username'] == username or row['mobile'] == username), None)
             self.reply(dict(content=[row] if row else []))
         else:
             self.reply(code=404, status=404)
@@ -99,6 +99,27 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.reply(code=404, status=404)
 
+    def do_PATCH(self):
+        from mini_core.stock_hierarchy import UPDATE_PARENT
+        server = self.server
+        payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if (self.path != UPDATE_PARENT or 'access_token=unit-test-session' not in self.headers.get('Cookie', '')
+                or self.headers.get('X-XSRF-TOKEN') != 'csrf'+str(server.challenges)):
+            self.reply(code=403, status=403)
+            return
+        with server.lock:
+            server.patches.append(payload)
+            children = [row for row in server.members.values() if row['serial'] == payload.get('serial') and row['username'] == payload.get('username')]
+            parents = [row for row in server.members.values() if row['username'] == payload.get('agentUsername')]
+            if set(payload) != {'serial', 'username', 'agentUsername'} or len(children) != 1 or len(parents) != 1:
+                self.reply(code=400, status=400)
+                return
+            if server.fail_patch_at == len(server.patches):
+                self.reply(code=500, status=500)
+                return
+            if not getattr(server, 'ignore_parent_update', False):
+                children[0]['agentId'] = parents[0]['id']
+        self.reply()
 
 
 class StockTests(unittest.TestCase):
@@ -109,6 +130,8 @@ class StockTests(unittest.TestCase):
         self.server.challenges = self.server.verifies = self.server.active = self.server.peak = 0
         self.server.barrier = None
         self.server.fail_create = False
+        self.server.patches = []
+        self.server.fail_patch_at = None
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.settings = stock.StockSettings(f'http://127.0.0.1:{self.server.server_port}', 'api', 'backend-secret')
@@ -227,7 +250,7 @@ class StockGuiTests(unittest.TestCase):
         try:
             window.project.setCurrentIndex(1)
             self.assertEqual(window.project.currentData(), 'stock')
-            self.assertEqual(window.task.count(), 1)
+            self.assertEqual(window.task.count(), 2)
             self.assertEqual(window.env.count(), 1)
             self.assertEqual(window.mode.currentData(), 'test')
             window.busy(True)
