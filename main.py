@@ -9,6 +9,8 @@ from PySide6.QtGui import QColor, QDesktopServices, QIcon, QIntValidator, QPalet
 from dotenv import dotenv_values
 from mini_core.deposit import parse_amount
 from mini_core.app_paths import DATA_ROOT, RESOURCE_ROOT, ensure_user_settings, worker_arguments, results_directory
+from mini_core.update_ui import UpdateController
+from mini_core.version import APP_VERSION
 
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFormLayout, QHBoxLayout,
@@ -95,7 +97,7 @@ class Window(QMainWindow):
             for role, color in colors.items():
                 palette.setColor(group, role, QColor(color))
         self.setPalette(palette)
-        self.setWindowTitle("Mini Tool")
+        self.setWindowTitle(f"Mini Tool · v{APP_VERSION}")
         self.resize(880, 720)
         self.process = None
         self.buffer = b""
@@ -111,7 +113,12 @@ class Window(QMainWindow):
         layout.setSpacing(14)
         title = QLabel("帳號註冊與充值驗證")
         title.setStyleSheet("font-size: 25px; font-weight: 700")
-        layout.addWidget(title)
+        heading = QHBoxLayout()
+        heading.addWidget(title)
+        heading.addStretch()
+        self.check_updates = QPushButton('檢查更新')
+        heading.addWidget(self.check_updates)
+        layout.addLayout(heading)
         form = QFormLayout()
         form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
@@ -198,6 +205,7 @@ class Window(QMainWindow):
         self.log.setMaximumHeight(115)
         self.log.setPlaceholderText("執行訊息將顯示於此")
         layout.addWidget(self.log)
+        self.updater = UpdateController(self, self.check_updates)
         self.task.currentIndexChanged.connect(self.update_task)
         self.mode.currentIndexChanged.connect(self.update_task)
         self.env.currentIndexChanged.connect(self.load_country_code)
@@ -208,6 +216,8 @@ class Window(QMainWindow):
         self.update_task()
         self.setStyleSheet("""
             QMainWindow { background: #f5f7fb; }
+            QDialog, QMessageBox, QInputDialog { background: #f5f7fb; color: #23344d; }
+            QDialog QLabel { background: transparent; color: #23344d; }
             QLabel { color: #23344d; }
             QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTableWidget {
                 background: white; color: #23344d; border: 1px solid #d4dce8;
@@ -510,7 +520,10 @@ class Window(QMainWindow):
             self.log.appendPlainText("正在等待執行中的工作完成；批次停止後即可關閉視窗。")
             event.ignore()
         else:
-            event.accept()
+            if self.updater.prepare_close():
+                event.accept()
+            else:
+                event.ignore()
 
 
 if __name__ == "__main__":
@@ -535,4 +548,5 @@ if __name__ == "__main__":
         app.setWindowIcon(QIcon(str(RESOURCE_ROOT / 'tool_icon.jpeg')))
         window = Window()
         window.show()
+        window.updater.schedule()
         sys.exit(app.exec())
