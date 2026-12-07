@@ -3,6 +3,7 @@ from pathlib import Path
 import plistlib
 import subprocess
 import sys
+from mini_core.version import APP_VERSION
 
 ROOT = Path(__file__).resolve().parent
 iconset = ROOT / 'build' / 'tool_icon.iconset'
@@ -36,7 +37,7 @@ app = ROOT / 'release' / 'app' / 'Mini Tool.app'
 info = app / 'Contents' / 'Info.plist'
 with info.open('rb') as file:
     values = plistlib.load(file)
-values.update(CFBundleShortVersionString='1.0.3', CFBundleVersion='1.0.3', LSMinimumSystemVersion='12.0')
+values.update(CFBundleShortVersionString=APP_VERSION, CFBundleVersion=APP_VERSION, LSMinimumSystemVersion='12.0')
 with info.open('wb') as file:
     plistlib.dump(values, file)
 subprocess.run(['codesign', '--force', '--deep', '--sign', '-', str(app)], check=True)

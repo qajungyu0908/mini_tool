@@ -108,10 +108,21 @@ HTTPS 連線先使用系統名稱解析。只有系統回報 DNS 解析失敗、
 
 ## macOS 分享版
 
-正式分享包從私人倉庫的 [Releases](https://github.com/qajungyu0908/mini_tool/releases) 下載，需要具有此倉庫存取權限。
+正式分享包從公開倉庫的 [Releases](https://github.com/qajungyu0908/mini_tool/releases) 下載，不需要 GitHub 帳號或登入。
 
-可分享封裝位於 `release/MiniTool-macOS-1.0.3.zip`，內含 `Mini Tool.app` 與 `START-HERE.txt`。包含 Apple Silicon／Intel 架構，最低設定 macOS 12；目前只在本機 Apple Silicon 驗證。
+可分享封裝位於 `release/MiniTool-macOS-1.0.5.zip`，內含 `Mini Tool.app` 與 `START-HERE.txt`。包含 Apple Silicon／Intel 架構，最低設定 macOS 12；目前只在本機 Apple Silicon 驗證。
 
-打包版不需要安裝 Python。對方將 App 放入「應用程式」後開啟即可使用，首次啟動自動帶入建置時工具目錄的 `.env.sit`／`.env.qat`。本分享包包含這兩份環境設定及帳密，請僅提供給有權使用的人員；不包含歷史結果或虛擬環境。打包版環境設定預設放在 `~/Library/Application Support/MiniTool/`，可按「開啟設定資料夾」修改。結果 CSV 改存於 `Mini Tool.app` 所在資料夾下的 `results/`，例如 App 放在桌面時，結果就在桌面的 `results/`；可按「開啟結果資料夾」前往。請先將 App 解壓到可寫入的資料夾再執行。更新會補上缺少或空白的設定，保留使用者已有的非空白設定及結果。原始碼透過 command 啟動時仍使用原工具目錄。
+打包版不需要安裝 Python。對方將 App 放入「應用程式」後開啟即可使用，首次啟動自動帶入建置時工具目錄的 `.env.sit`／`.env.qat`。依提供者設定，本分享包內建這兩份測試環境設定及帳密，公開提供下載；不包含歷史結果或虛擬環境。打包版環境設定預設放在 `~/Library/Application Support/MiniTool/`，可按「開啟設定資料夾」修改。結果 CSV 改存於 `Mini Tool.app` 所在資料夾下的 `results/`，例如 App 放在桌面時，結果就在桌面的 `results/`；可按「開啟結果資料夾」前往。請先將 App 解壓到可寫入的資料夾再執行。更新會補上缺少或空白的設定，保留使用者已有的非空白設定及結果。原始碼透過 command 啟動時仍使用原工具目錄。
 
 重新建置：先於開發虛擬環境安裝 PyInstaller 6.x，再執行 `.venv/bin/python build_macos.py`。App 使用本機 ad-hoc 簽章，目前尚未提供 Developer ID 簽章及 Apple 公證；使用者應依包內說明與 [Apple 官方說明](https://support.apple.com/zh-tw/102445) 處理首次開啟。
+
+
+## 檢查更新（v1.0.4 起）
+
+啟動視窗約 1 秒後，背景查詢 GitHub Releases 的最新正式版本一次；開著時不定時輪詢。也可隨時按右上「檢查更新」，或使用「更新」選單。若新版號較大且有已上傳完成的 `MiniTool-macOS-版本號.zip`，會提示「前往下載／稍後」；選前往下載才會打開瀏覽器，不自動替換正在執行的 App。瀏覽器直接下載，不需要登入 GitHub。
+
+目前版號只需修改 `mini_core/version.py` 的 `APP_VERSION`，介面、更新判斷及打包的兩個版本欄位會一起使用。發布時 Tag 使用 `v版本號`，ZIP 名稱使用 `MiniTool-macOS-版本號.zip`，並設為最新正式 Release。草稿、預覽版及沒有 macOS ZIP 的版本不會提供下載提示。
+
+本 v1.0.5 版本使用 GitHub 授權檢查更新。若電腦已登入 gh，會沿用登入；也可從「更新 → 設定 GitHub 授權」提供自己的 token。手動設定存於本機 `.env.update`，不加入版本管理或打包；環境變數 `MINITOOL_GITHUB_TOKEN` 優先於本機設定，最後才使用 gh 登入。v1.0.6 已改為公開免授權查詢，建議直接使用 v1.0.6。
+
+舊 v1.0.3 沒有更新檢查功能，需先手動換成 v1.0.4 或以上，之後才能收到新版提示。
