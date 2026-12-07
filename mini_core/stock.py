@@ -18,6 +18,7 @@ LOGIN = '/admin/system/employee/login'
 VERIFY = '/admin/system/employee/verify'
 CREATE = '/admin/api/v1/member/test'
 MEMBERS = '/admin/api/v1/member/page'
+OCR_MAX_ATTEMPTS = 10
 
 
 class StockStopped(Exception):
@@ -137,7 +138,7 @@ def login(settings, stopped, notify=lambda _: None, manual=None, ocr_factory=Dig
         except Exception:
             notify('OCR 無法載入，改用人工輸入驗證碼。')
         if model is not None:
-            for attempt in range(1, 4):
+            for attempt in range(1, OCR_MAX_ATTEMPTS + 1):
                 if stopped.is_set():
                     raise StockStopped('已停止後台登入。')
                 challenge_id, image = _challenge(api)
@@ -147,11 +148,11 @@ def login(settings, stopped, notify=lambda _: None, manual=None, ocr_factory=Dig
                     notify('OCR 辨識失敗，改用人工輸入。')
                     break
                 if not isinstance(digits, str) or not re.fullmatch(r'[0-9]{4}', digits):
-                    notify(f'OCR 格式不符，重新取圖（{attempt}/3）')
+                    notify(f'OCR 格式不符，重新取圖（{attempt}/{OCR_MAX_ATTEMPTS}）')
                     continue
                 response = submit(api, challenge_id, digits)
                 if _captcha_rejected(response):
-                    notify(f'圖形驗證碼錯誤，重新取圖（{attempt}/3）')
+                    notify(f'圖形驗證碼錯誤，重新取圖（{attempt}/{OCR_MAX_ATTEMPTS}）')
                     continue
                 return authenticated(api, response)
         if stopped.is_set():

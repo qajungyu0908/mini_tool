@@ -184,18 +184,27 @@ class StockTests(unittest.TestCase):
         self.assertEqual(len(self.server.logins), 1)
         manual.assert_not_called()
 
-    def test_three_ocr_failures_switch_to_fresh_manual_challenge(self):
+    def test_ten_ocr_failures_switch_to_fresh_manual_challenge(self):
         manual = Mock(return_value='0123')
         self.login(ocr=lambda _: '9999', manual=manual)
-        self.assertEqual(len(self.server.logins), 4)
-        self.assertEqual(self.server.challenges, 4)
+        self.assertEqual(len(self.server.logins), 11)
+        self.assertEqual(self.server.challenges, 11)
         manual.assert_called_once_with(IMAGE)
+
+    def test_tenth_ocr_attempt_can_succeed_without_manual_input(self):
+        values = iter(['9999'] * 9 + ['0123'])
+        manual = Mock()
+        self.login(ocr=lambda _: next(values), manual=manual)
+        self.assertEqual(len(self.server.logins), 10)
+        self.assertEqual(self.server.challenges, 10)
+        self.assertEqual(self.server.verifies, 1)
+        manual.assert_not_called()
 
     def test_invalid_ocr_shape_never_posts_and_cancel_stops(self):
         with self.assertRaises(stock.StockStopped):
             self.login(ocr=lambda _: 'abc', manual=lambda _: None)
         self.assertEqual(len(self.server.logins), 0)
-        self.assertEqual(self.server.challenges, 4)
+        self.assertEqual(self.server.challenges, 11)
 
     def test_create_failure_does_not_repeat_write(self):
         cookies = self.login()
