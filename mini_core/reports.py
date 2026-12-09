@@ -16,6 +16,12 @@ HEADINGS = {
     'wallet_balance_expected': '預期錢包餘額', 'credited_amount': '入帳金額',
     'bonus_amount': '返利金額', 'transaction_id': '流水編號',
     'token': '登入權杖', 'signals': '托管訊號', 'custody_order_id': '托管單編號',
+    'custody_review_action': '托管審核操作', 'custody_review_status': '托管審核狀態',
+    'custody_status': '托管訂單狀態',
+    'operation_id': '操盤編號', 'operation_round': '操盤期號', 'operation_start_time': '操盤時間',
+    'operation_points': '操盤積分', 'operation_position_percentage': '跟買倉位比例',
+    'sell_order_trend': '賣出交易類型', 'sell_profit_rate': '賣出盈利率', 'sell_status': '賣出狀態',
+    'operation_status': '操盤狀態', 'operation_follow_count': '操盤總跟買筆數', 'follow_status': '跟買狀態',
 }
 TIMING_FIELDS = {'elapsed_seconds', 'registration_seconds', 'binding_seconds', 'deposit_seconds'}
 

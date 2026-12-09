@@ -14,13 +14,14 @@ from mini_core.update_ui import UpdateController
 from mini_core.version import APP_VERSION
 from mini_core.address_generator_ui import AddressGeneratorWidget
 from mini_core.smooth_progress import SmoothProgressBar
+from mini_core.custody_operation import operation_settings, sell_settings
 
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFormLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListView, QMainWindow, QPlainTextEdit,
     QProgressBar, QPushButton, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget, QAbstractItemView, QSizePolicy, QStyleFactory,
-    QDialog, QDialogButtonBox,
+    QDialog, QDialogButtonBox, QSplitter, QScrollArea, QLayout,
 )
 
 ROOT = DATA_ROOT
@@ -32,8 +33,25 @@ def brief_result(event):
         depth = int(event['depth'])
         prefix = '最上級 · ' if depth == 0 else f'第 {depth} 層 · '
     message = str(event.get('message', ''))
+    if event.get('task') == '一鍵操盤' and event.get('sell_status') == '已賣出':
+        return '跟買及賣出成功'
+    if event.get('task') == '一鍵操盤' and event.get('sell_status'):
+        return '已跟買・' + ('未賣出' if event['sell_status'] == '未賣出' else '賣出待確認')
+    if event.get('task') == '一鍵操盤' and event.get('operation_status') == '建立遭拒':
+        return '新增操盤遭拒'
+    if event.get('task') == '一鍵操盤' and event.get('follow_status') == '已送出待確認':
+        return '跟買已送出・查核待確認'
+    if event.get('task') == '一鍵操盤' and event.get('follow_status') in ('未跟買', '待確認'):
+        return '跟買待確認'
+    if (event.get('task') == '一鍵托管' and event.get('custody_order_id')
+            and event.get('status') != '成功' and event.get('custody_review_action') in ('批量通過', '批量拒絕')):
+        return '已建立・審核待確認'
     if event.get('status') == '成功':
-        if event.get('task') == '一鍵托管':
+        if event.get('task') in ('一鍵托管', '一鍵操盤'):
+            if event.get('follow_status') == '已跟買':
+                return '一鍵跟買成功'
+            if event.get('custody_review_status') in ('已通過', '已拒絕'):
+                return '托管成功・' + event['custody_review_status']
             return '托管成功'
         if event.get('project') == '股票' and 'depth' in event:
             return prefix + ('建立成功' if int(event['depth']) == 0 else '上級設定成功')
@@ -115,8 +133,13 @@ class Window(QMainWindow):
         self.elapsed_reported = False
         self.success = self.failed = 0
         body = QWidget()
-        self.setCentralWidget(body)
+        self.page_scroll = QScrollArea()
+        self.page_scroll.setWidgetResizable(True)
+        self.page_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.page_scroll.setWidget(body)
+        self.setCentralWidget(self.page_scroll)
         layout = QVBoxLayout(body)
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         layout.setContentsMargins(28, 24, 28, 24)
         layout.setSpacing(14)
         title = QLabel("小工具")
@@ -141,7 +164,11 @@ class Window(QMainWindow):
         self.task.addItem("新建帳號充值", "deposit_new")
         self.task.addItem("建立上下級帳號", "hierarchy")
         self.task.addItem('一鍵托管', 'custody')
+        self.task.addItem('活動', 'activity')
         form.addRow("執行功能", self.task)
+        self.activity_mode = ReadableComboBox()
+        self.activity_mode.addItem('轉盤', 'wheel')
+        form.addRow('選擇活動', self.activity_mode)
         self.env = ReadableComboBox()
         self.env.addItem("SIT", "sit")
         self.env.addItem("QAT", "qat")
@@ -150,20 +177,6 @@ class Window(QMainWindow):
         self.mode.addItem("郵箱註冊", "email")
         self.mode.addItem("手機註冊", "phone")
         form.addRow("帳號類型", self.mode)
-        self.count = QLineEdit()
-        self.count.setPlaceholderText("1～1000")
-        self.count.setValidator(QIntValidator(1, 1000, self.count))
-        form.addRow("註冊數量", self.count)
-        self.custody_hint = QLabel('輸入托管筆數 1～1000 · 口令 : panda。\n自動建立同筆數的新帳號，保存登入資訊後，每個帳號托管一筆。')
-        self.custody_hint.setWordWrap(True)
-        form.addRow('托管說明', self.custody_hint)
-        self.levels = QLineEdit()
-        self.levels.setPlaceholderText("1～20，不含最上級")
-        self.levels.setValidator(QIntValidator(1, 20, self.levels))
-        form.addRow("下級層數", self.levels)
-        self.hierarchy_hint = QLabel("先建立帳號，再由後台逐筆綁定上下級。\n輸入 20：最上級 + 20 個下級，共 21 個帳號。")
-        self.hierarchy_hint.setWordWrap(True)
-        form.addRow("層數說明", self.hierarchy_hint)
         self.country_code = QLineEdit()
         self.country_code.setPlaceholderText("1")
         self.country_code.setValidator(QIntValidator(1, 99999, self.country_code))
@@ -175,6 +188,48 @@ class Window(QMainWindow):
         self.password.setEchoMode(QLineEdit.EchoMode.Normal)
         self.password.setPlaceholderText("輸入登入密碼")
         form.addRow("登入密碼", self.password)
+        self.count = QLineEdit()
+        self.count.setPlaceholderText("1～1000")
+        self.count.setValidator(QIntValidator(1, 1000, self.count))
+        form.addRow("註冊數量", self.count)
+        self.activity_hint = QLabel('新增並抽取指定次數（1～1000）；帳號原有次數保留。\n統計為本次已確認抽獎的實際比例。')
+        self.activity_hint.setWordWrap(True)
+        form.addRow('轉盤說明', self.activity_hint)
+        self.custody_mode = ReadableComboBox()
+        self.custody_mode.addItem('托管建單', 'custody')
+        self.custody_mode.addItem('一鍵操盤與跟買', 'operation')
+        form.addRow('子功能', self.custody_mode)
+        self.custody_hint = QLabel('輸入托管筆數 1～1000 · 口令 : panda。\n自動建立同筆數的新帳號，保存登入資訊後，每個帳號托管一筆。')
+        self.custody_hint.setWordWrap(True)
+        form.addRow('托管說明', self.custody_hint)
+        self.custody_review = ReadableComboBox()
+        self.custody_review.addItem('只產生訂單（不審核）', 'none')
+        self.custody_review.addItem('批量通過', 'approve')
+        self.custody_review.addItem('批量拒絕', 'reject')
+        form.addRow('訂單審核', self.custody_review)
+        self.operation_points = QLineEdit('10')
+        self.operation_points.setValidator(QIntValidator(0, 2147483647, self.operation_points))
+        form.addRow('操盤積分', self.operation_points)
+        self.operation_percentage = QLineEdit('100')
+        self.operation_percentage.setPlaceholderText('0.01～100 (%)')
+        form.addRow('跟買倉位 (%)', self.operation_percentage)
+        self.sell_trend = ReadableComboBox()
+        self.sell_trend.addItem('做多', 'GO_LONG')
+        self.sell_trend.addItem('做空', 'GO_SHORT')
+        form.addRow('賣出交易類型', self.sell_trend)
+        self.sell_profit_rate = QLineEdit('80')
+        self.sell_profit_rate.setValidator(QIntValidator(1, 2147483647, self.sell_profit_rate))
+        form.addRow('賣出盈利率 (%)', self.sell_profit_rate)
+        self.operation_hint = QLabel('BTC/USDT · 5 分鐘周期 · 自動選最近一期已結束期號。\n流程：新建訂單 → 批量通過 → 新增操盤 → 一鍵跟買 → 賣出 → 結算查核。\npanda 口令下既有及本批已同意訂單都會一起跟買。')
+        self.operation_hint.setWordWrap(True)
+        form.addRow('操盤說明', self.operation_hint)
+        self.levels = QLineEdit()
+        self.levels.setPlaceholderText("1～20，不含最上級")
+        self.levels.setValidator(QIntValidator(1, 20, self.levels))
+        form.addRow("下級層數", self.levels)
+        self.hierarchy_hint = QLabel("先建立帳號，再由後台逐筆綁定上下級。\n輸入 20：最上級 + 20 個下級，共 21 個帳號。")
+        self.hierarchy_hint.setWordWrap(True)
+        form.addRow("層數說明", self.hierarchy_hint)
         self.amount = QLineEdit()
         self.amount.setPlaceholderText("上限 999999 USDT，留空預設 100")
         form.addRow("充值金額", self.amount)
@@ -182,7 +237,16 @@ class Window(QMainWindow):
         self.deposit_hint.setWordWrap(True)
         form.addRow("充值內容", self.deposit_hint)
         self.form = form
-        layout.addLayout(form)
+        settings_body = QWidget()
+        settings_body.setLayout(form)
+        settings_body.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        layout.addWidget(settings_body)
+        output = QWidget()
+        layout.addWidget(output, 1)
+        layout = QVBoxLayout(output)
+        layout.setContentsMargins(0, 12, 0, 0)
+        layout.setSpacing(14)
         self.address_generator = AddressGeneratorWidget(self)
         self.address_generator.hide()
         layout.addWidget(self.address_generator)
@@ -199,9 +263,6 @@ class Window(QMainWindow):
         actions.addWidget(self.start)
         actions.addWidget(self.stop)
         actions.addStretch()
-        self.open_settings = QPushButton("開啟設定資料夾")
-        self.open_settings.clicked.connect(self.show_settings)
-        actions.addWidget(self.open_settings)
         actions.addWidget(self.open_results)
         layout.addLayout(actions)
         self.update_progress = QProgressBar()
@@ -217,6 +278,15 @@ class Window(QMainWindow):
         self.status.setObjectName("status")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+        self.wheel_summary = QPlainTextEdit()
+        self.wheel_summary.setReadOnly(True)
+        self.wheel_summary.setMinimumHeight(60)
+        self.wheel_summary.hide()
+        self.results_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.results_splitter.setChildrenCollapsible(False)
+        self.results_splitter.setHandleWidth(26)
+        self.results_splitter.setMinimumHeight(352)
+        self.results_splitter.addWidget(self.wheel_summary)
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["序號", "ID", "帳號", "密碼", "狀態", "說明"])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -225,13 +295,28 @@ class Window(QMainWindow):
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
         self.table.verticalHeader().hide()
-        layout.addWidget(self.table, 1)
+        self.table.setMinimumHeight(150)
+        self.results_splitter.addWidget(self.table)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(2000)
-        self.log.setMaximumHeight(115)
+        self.log.setMinimumHeight(60)
         self.log.setPlaceholderText("執行訊息將顯示於此")
-        layout.addWidget(self.log)
+        self.results_splitter.addWidget(self.log)
+        for index in (1, 2):
+            handle = self.results_splitter.handle(index)
+            handle.setToolTip('上下拖曳，調整區塊高度')
+            handle_layout = QVBoxLayout(handle)
+            handle_layout.setContentsMargins(20, 0, 20, 0)
+            line = QWidget(handle)
+            line.setObjectName('splitterLine')
+            line.setFixedHeight(2)
+            line.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            handle_layout.addWidget(line, 0, Qt.AlignmentFlag.AlignVCenter)
+        for index, weight in enumerate((1, 4, 1)):
+            self.results_splitter.setStretchFactor(index, weight)
+        self.results_splitter.setSizes([100, 320, 80])
+        layout.addWidget(self.results_splitter, 1)
         self.shared_spacer = QWidget()
         self.shared_spacer.hide()
         layout.addWidget(self.shared_spacer, 1)
@@ -239,14 +324,18 @@ class Window(QMainWindow):
         self.task.currentIndexChanged.connect(self.update_task)
         self.project.currentIndexChanged.connect(self.update_project)
         self.mode.currentIndexChanged.connect(self.update_task)
+        self.custody_mode.currentIndexChanged.connect(self.update_task)
         self.env.currentIndexChanged.connect(self.load_country_code)
-        self.validation_fields = (self.count, self.account, self.password, self.country_code, self.amount, self.levels)
+        self.validation_fields = (self.count, self.account, self.password, self.country_code, self.amount, self.levels, self.operation_points, self.operation_percentage, self.sell_profit_rate)
         for field in self.validation_fields:
             field.textChanged.connect(lambda _text, field=field: self.clear_corrected_field(field))
         self.load_country_code()
         self.update_task()
         self.setStyleSheet("""
             QMainWindow { background: #f5f7fb; }
+            QScrollArea, QScrollArea > QWidget > QWidget { background: #f5f7fb; }
+            QSplitter::handle:vertical { background: transparent; border: none; margin: 0; }
+            QWidget#splitterLine { background: #d4dce8; border-radius: 1px; }
             QDialog, QMessageBox, QInputDialog { background: #f5f7fb; color: #23344d; }
             QDialog QLabel { background: transparent; color: #23344d; }
             QLabel { color: #23344d; }
@@ -312,7 +401,20 @@ class Window(QMainWindow):
     def clear_corrected_field(self, field):
         if not field.property("invalid"):
             return
-        if field is self.amount:
+        if field is self.sell_profit_rate:
+            try:
+                sell_settings(self.sell_trend.currentData(), field.text())
+                valid = True
+            except ValueError:
+                valid = False
+        elif field in (self.operation_points, self.operation_percentage):
+            try:
+                operation_settings(field.text() if field is self.operation_points else '10',
+                                   field.text() if field is self.operation_percentage else '100')
+                valid = True
+            except ValueError:
+                valid = False
+        elif field is self.amount:
             try:
                 parse_amount(field.text())
                 valid = True
@@ -352,17 +454,34 @@ class Window(QMainWindow):
             self.task.addItem('新建帳號充值', 'deposit_new')
             self.task.addItem('建立上下級帳號', 'hierarchy')
             self.task.addItem('一鍵托管', 'custody')
+            self.task.addItem('活動', 'activity')
         for widget in (self.task, self.env, self.mode):
             widget.blockSignals(False)
         self.load_country_code()
         self.update_task()
 
+    def is_custody_operation(self):
+        return self.task.currentData() == 'custody' and self.custody_mode.currentData() == 'operation'
+
     def update_task(self):
         self.clear_errors()
         task = self.task.currentData()
         shared = self.project.currentData() == 'shared'
+        operation = self.is_custody_operation()
         custody = task == 'custody'
-        self.form.setRowVisible(self.custody_hint, custody)
+        activity = task == 'activity'
+        self.form.setRowVisible(self.activity_mode, activity)
+        self.form.setRowVisible(self.activity_hint, activity)
+        self.wheel_summary.setVisible(activity and bool(self.wheel_summary.toPlainText()))
+        if self.table.property('wheelMode') != activity:
+            self.table.setRowCount(0)
+            self.table.setProperty('wheelMode', activity)
+        self.table.setHorizontalHeaderLabels(['序號', '獎品', '類型', '金額', '狀態', '說明'] if activity else ['序號', 'ID', '帳號', '密碼', '狀態', '說明'])
+        self.form.setRowVisible(self.custody_mode, custody)
+        self.form.setRowVisible(self.custody_hint, custody and not operation)
+        self.form.setRowVisible(self.custody_review, custody and not operation)
+        for widget in (self.operation_points, self.operation_percentage, self.sell_trend, self.sell_profit_rate, self.operation_hint):
+            self.form.setRowVisible(widget, operation)
         self.address_generator.setVisible(shared)
         self.shared_spacer.setVisible(shared)
         self.status.setVisible(not shared)
@@ -371,7 +490,8 @@ class Window(QMainWindow):
             for widget in (self.mode, self.count, self.levels, self.hierarchy_hint,
                            self.account, self.password, self.country_code, self.deposit_hint, self.amount):
                 self.form.setRowVisible(widget, False)
-        for widget in (self.stop, self.open_settings, self.open_results, self.progress, self.table, self.log):
+        self.progress.setVisible(not shared and self.updater.download_thread is None)
+        for widget in (self.stop, self.open_results, self.table, self.log):
             widget.setVisible(not shared)
         if shared:
             self.address_generator.actions.insertWidget(0, self.start)
@@ -380,21 +500,22 @@ class Window(QMainWindow):
             return
         self.actions.insertWidget(0, self.start)
         stock = self.project.currentData() == 'stock'
-        existing = task == "deposit_existing"
+        existing = task in ("deposit_existing", "activity")
         if not stock:
             self.mode.setItemText(0, "郵箱登入" if existing else "郵箱註冊")
             self.mode.setItemText(1, "手機登入" if existing else "手機註冊")
         self.form.setRowVisible(self.mode, True)
         deposit = task in ("deposit_existing", "deposit_new")
-        self.form.setRowVisible(self.count, task in ("register", "deposit_new") or custody)
+        self.form.setRowVisible(self.count, task in ("register", "deposit_new") or custody or activity)
         self.form.setRowVisible(self.levels, task == "hierarchy")
         self.form.setRowVisible(self.hierarchy_hint, task == "hierarchy")
         self.hierarchy_hint.setText(
             '先建立帳號，再逐層以上級完整帳號設定關係。\n輸入 20：最上級 + 20 個下級，共 21 個帳號。'
             if stock else
             '先建立帳號，再由後台逐筆綁定上下級。\n輸入 20：最上級 + 20 個下級，共 21 個帳號。')
-        self.form.labelForField(self.count).setText('托管筆數' if custody else ("新建帳號數量" if task == "deposit_new" else "註冊數量"))
+        self.form.labelForField(self.count).setText('增加並抽獎次數' if activity else '托管筆數' if custody else ("新建帳號數量" if task == "deposit_new" else "註冊數量"))
         self.form.setRowVisible(self.account, existing)
+        self.account.setPlaceholderText('輸入欲抽獎的郵箱或手機號碼（不含國碼）' if activity else '輸入欲充值的郵箱或手機號碼（不含國碼）')
         self.form.setRowVisible(self.password, existing)
         self.form.setRowVisible(self.country_code, existing and self.mode.currentData() == "phone")
         self.form.setRowVisible(self.deposit_hint, not stock and (deposit or task == "hierarchy"))
@@ -409,10 +530,14 @@ class Window(QMainWindow):
         if stock and task == 'register':
             self.start.setText('開始建立帳號')
         if custody:
-            self.start.setText('開始托管')
+            self.start.setText('開始操盤與買賣' if operation else '開始托管')
+        if activity:
+            self.start.setText('開始轉盤抽獎')
         self.stop.setText("停止後續註冊" if task == "register" else "停止後續步驟")
         if custody:
             self.status.setText('準備就緒 · 請輸入 1～1000 筆托管數量')
+        elif activity:
+            self.status.setText('請輸入登入帳號、密碼及抽獎次數')
         elif task == "register":
             self.status.setText("準備就緒 · 請輸入 1～1000 筆")
         elif task == "deposit_new":
@@ -424,7 +549,7 @@ class Window(QMainWindow):
 
     def busy(self, active):
         self.set_flag(self.status, 'working', active)
-        for widget in (self.project, self.task, self.env, self.mode, self.count, self.account, self.password, self.country_code, self.amount, self.levels, self.start):
+        for widget in (self.project, self.task, self.env, self.mode, self.count, self.account, self.password, self.country_code, self.amount, self.levels, self.start, self.custody_mode, self.custody_review, self.operation_points, self.operation_percentage, self.sell_trend, self.sell_profit_rate, self.activity_mode):
             widget.setEnabled(not active)
         self.stop.setEnabled(active)
         if self.updater.installing:
@@ -438,6 +563,20 @@ class Window(QMainWindow):
             return
         task = self.task.currentData()
         self.clear_errors()
+        if self.is_custody_operation():
+            for field in (self.operation_points, self.operation_percentage):
+                try:
+                    operation_settings(field.text() if field is self.operation_points else '10',
+                                       field.text() if field is self.operation_percentage else '100')
+                except ValueError as exc:
+                    self.show_error(str(exc), (field,))
+                    return
+        if self.is_custody_operation():
+            try:
+                sell_settings(self.sell_trend.currentData(), self.sell_profit_rate.text())
+            except ValueError as exc:
+                self.show_error(str(exc), (self.sell_profit_rate,))
+                return
         if task == 'address_generator':
             self.status.clear()
             self.status.hide()
@@ -447,6 +586,13 @@ class Window(QMainWindow):
                 self.show_error('地址產生失敗，請稍後重試。')
                 return
             return
+        if task == 'activity':
+            if not self.account.text().strip() or not self.password.text():
+                self.show_error('請輸入登入帳號與密碼。', tuple(f for f in (self.account, self.password) if not f.text().strip()))
+                return
+            if self.mode.currentData() == 'phone' and not self.country_code.hasAcceptableInput():
+                self.show_error('請輸入有效的手機國碼。', (self.country_code,))
+                return
         if task == "hierarchy":
             if not self.levels.hasAcceptableInput():
                 self.show_error("請輸入 1～20 的下級層數（不含最上級）。", (self.levels,))
@@ -454,7 +600,7 @@ class Window(QMainWindow):
             count = int(self.levels.text()) + 1
         elif task != "deposit_existing":
             if not self.count.hasAcceptableInput():
-                self.show_error('請輸入 1～1000 的整數托管筆數。' if task == 'custody' else "請輸入 1～1000 的整數註冊數量。", (self.count,))
+                self.show_error('請輸入 1～1000 的整數抽獎次數。' if task == 'activity' else '請輸入 1～1000 的整數托管筆數。' if task == 'custody' else "請輸入 1～1000 的整數註冊數量。", (self.count,))
                 return
             count = int(self.count.text())
         else:
@@ -477,6 +623,8 @@ class Window(QMainWindow):
             self.process.deleteLater()
         self.table.setRowCount(0)
         self.log.clear()
+        self.wheel_summary.clear()
+        self.wheel_summary.hide()
         self.buffer = b""
         self.completed = False
         self.success = self.failed = 0
@@ -494,9 +642,19 @@ class Window(QMainWindow):
         process.readyReadStandardError.connect(self.read_errors)
         process.finished.connect(self.finished)
         process.errorOccurred.connect(self.process_error)
-        if task == 'custody':
+        if task == 'activity':
+            args = ['-u', str(ROOT / 'wheel_worker.py')]
+            payload = dict(env=self.env.currentData(), mode=self.mode.currentData(), count=count,
+                           account=self.account.text().strip(), password=self.password.text(), country_code=self.country_code.text())
+            data = (json.dumps(payload, ensure_ascii=False) + '\n').encode()
+            process.started.connect(lambda: process.write(data))
+        elif task == 'custody':
             args = ['-u', str(ROOT / 'custody_worker.py')]
-            payload = dict(source='new', env=self.env.currentData(), mode=self.mode.currentData(), count=count)
+            payload = dict(source='new', env=self.env.currentData(), mode=self.mode.currentData(), count=count,
+                           review='approve' if self.is_custody_operation() else self.custody_review.currentData(),
+                           operation=self.is_custody_operation(), activity_point=self.operation_points.text(),
+                           position_percentage=self.operation_percentage.text(),
+                           sell_order_trend=self.sell_trend.currentData(), sell_profit_rate=self.sell_profit_rate.text())
             data = (json.dumps(payload, ensure_ascii=False) + '\n').encode()
             process.started.connect(lambda: process.write(data))
         elif self.project.currentData() == 'stock':
@@ -579,7 +737,7 @@ class Window(QMainWindow):
             if not event.get('quiet'):
                 self.log.appendPlainText(f"結果檔：{self.result_path}")
         elif kind == "current":
-            self.status.setText(f"註冊中 {event['index']} / {event['total']} · 成功 {self.success} · 待確認 {self.failed}")
+            self.status.setText("註冊中")
         elif kind == "progress":
             if event.get('phase') == 'prepare':
                 prepared = event['phase_completed']
@@ -588,12 +746,29 @@ class Window(QMainWindow):
                 maximum = event.get('phase_steps_total', phase_total)
                 self.progress.advance(units, maximum if units else 0, '登入資訊準備：%p%', phase='prepare')
                 state = '停止派送，等待執行中工作' if event['stopping'] else event['stage']
-                self.status.setText(f"{state} · 完成 {prepared} / {phase_total}")
+                self.status.setText(state)
                 return
-            maximum = 0 if not event['completed'] and event['active'] else event['total']
+            maximum = 0 if event.get('phase') == 'operation' or (not event['completed'] and event['active']) else event['total']
             self.progress.advance(event['completed'], maximum, phase='work')
             state = "停止派送，等待執行中工作" if event["stopping"] else event.get("stage") or ("建立上下級帳號中" if self.task.currentData() == "hierarchy" else ("註冊中" if self.task.currentData() == "register" else "充值驗證中"))
-            self.status.setText(f"{state} · 完成 {event['completed']} / {event['total']} · 成功 {event['success']} · 待確認 {event['failed']}")
+            self.status.setText(state)
+        elif kind == 'wheel_result':
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            for col, key in enumerate(('index', 'prize_name', 'prize_type', 'prize_amount', 'status', 'message')):
+                value = event.get(key, '')
+                if key == 'prize_type':
+                    value = {'AWARD_MONEY': '獎金'}.get(value, value)
+                item = QTableWidgetItem(str(value))
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                item.setToolTip(str(value))
+                self.table.setItem(row, col, item)
+            self.table.scrollToBottom()
+        elif kind == 'wheel_statistics':
+            text = [f"本次抽中比例（已確認 {event['samples']} 次）"]
+            text += [f"{r['prize_name']}：{r['count']} 次（{r['percentage']:.2f}%）" for r in event['items']]
+            self.wheel_summary.setPlainText('\n'.join(text))
+            self.wheel_summary.setVisible(self.task.currentData() == 'activity')
         elif kind == "result":
             row = self.table.rowCount()
             if 'depth' in event:
@@ -689,10 +864,6 @@ class Window(QMainWindow):
         folder = results_directory(ROOT)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
-    def show_settings(self):
-        ensure_user_settings()
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(ROOT)))
-
     def closeEvent(self, event):
         if self.process and self.process.state() != QProcess.ProcessState.NotRunning:
             self.stop_batch()
@@ -711,7 +882,7 @@ if __name__ == "__main__":
         import os
         import runpy
         module = sys.argv[2]
-        if module not in ('worker', 'deposit_worker', 'hierarchy_worker', 'stock_worker', 'custody_worker'):
+        if module not in ('worker', 'deposit_worker', 'hierarchy_worker', 'stock_worker', 'custody_worker', 'wheel_worker'):
             raise SystemExit('不支援的工作程序')
         # Finder launches have no terminal; QProcess still provides pipe FDs.
         if sys.stdin is None:

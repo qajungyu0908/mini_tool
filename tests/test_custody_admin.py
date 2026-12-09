@@ -68,3 +68,81 @@ class AuditTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             audit.reconcile([dict(index=1, member_id='42')], timeout=0)
         self.assertEqual(api.records, [])
+
+
+class ReviewApi(Api):
+    def __init__(self, records):
+        super().__init__(records)
+        self.posts = []
+        self.timeout = False
+
+    def post(self, path, json):
+        self.posts.append((path, json))
+        if self.timeout:
+            raise TimeoutError('unknown write outcome')
+        target = 'IN_CUSTODY' if path.endswith('approve') else 'REJECTED'
+        for row in self.records:
+            if row['id'] in json['entrustIds']:
+                row['status'] = target
+        response = Mock(status_code=200)
+        response.json.return_value = dict(code=200, data={})
+        return response
+
+
+class ReviewTests(unittest.TestCase):
+    def setup_batch(self, count=1):
+        import threading
+        api = ReviewApi([])
+        audit = CustodyAudit(api);audit.snapshot()
+        matches = {i: dict(record(i), status='APPLYING') for i in range(1, count+1)}
+        api.records = [dict(matches[i]) for i in range(count, 0, -1)]
+        return api, audit, matches, threading.Event()
+
+    def test_large_batch_uses_only_new_ids_and_checkpoints_each_verified_chunk(self):
+        api, audit, matches, stop = self.setup_batch(201)
+        checkpoints = []
+        audit.review(matches, 'approve', stop, lambda ids, state, status: checkpoints.append((ids, state, status)))
+        self.assertEqual([len(body['entrustIds']) for _, body in api.posts], [200, 1])
+        self.assertEqual([identifier for _, body in api.posts for identifier in body['entrustIds']], list(range(1,202)))
+        self.assertEqual([state for _, state, _ in checkpoints], ['提交中', '已通過', '提交中', '已通過'])
+        self.assertTrue(all(row['status'] == 'IN_CUSTODY' for row in api.records))
+
+    def test_historical_or_changed_member_orders_are_not_reviewed(self):
+        api, audit, matches, stop = self.setup_batch()
+        audit.watermark = 1
+        with self.assertRaises(ValueError): audit.review(matches, 'approve', stop, lambda *args: None)
+        self.assertEqual(api.posts, [])
+        audit.watermark = 0
+        api.records[0]['memberId'] = 'someone-else'
+        with self.assertRaisesRegex(ValueError, '會員'):
+            audit.review(matches, 'approve', stop, lambda *args: None)
+        self.assertEqual(api.posts, [])
+
+    def test_already_reviewed_order_is_not_written_again(self):
+        api, audit, matches, stop = self.setup_batch()
+        api.records[0]['status'] = 'IN_CUSTODY'
+        with self.assertRaisesRegex(ValueError, '待審'):
+            audit.review(matches, 'approve', stop, lambda *args: None)
+        self.assertEqual(api.posts, [])
+
+    def test_timeout_does_not_retry_write_or_confirm_status(self):
+        api, audit, matches, stop = self.setup_batch()
+        api.timeout = True
+        states = []
+        with self.assertRaises(TimeoutError):
+            audit.review(matches, 'reject', stop, lambda ids, state, status: states.append(state))
+        self.assertEqual(len(api.posts), 1)
+        self.assertEqual(states, ['提交中'])
+
+    def test_stop_after_first_chunk_preserves_confirmed_results_and_skips_next_write(self):
+        api, audit, matches, stop = self.setup_batch(201)
+        confirmed = []
+        def checkpoint(ids, state, status):
+            if state == '已拒絕':
+                confirmed.extend(ids)
+                stop.set()
+        with self.assertRaisesRegex(ValueError, '已停止'):
+            audit.review(matches, 'reject', stop, checkpoint)
+        self.assertEqual(len(api.posts), 1)
+        self.assertEqual(len(confirmed), 200)
+        self.assertEqual(sum(row['status'] == 'REJECTED' for row in api.records), 200)

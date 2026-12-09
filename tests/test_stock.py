@@ -312,7 +312,7 @@ class StockGuiTests(unittest.TestCase):
             self.assertFalse(window.project.isEnabled())
             window.busy(False)
             window.project.setCurrentIndex(0)
-            self.assertEqual(window.task.count(), 5)
+            self.assertEqual(window.task.count(), 6)
             self.assertEqual(window.env.count(), 2)
             self.assertEqual(window.mode.count(), 2)
         finally:

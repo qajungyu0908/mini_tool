@@ -1,10 +1,11 @@
-"""Read-only reconciliation of this batch's new custody orders."""
+"""Reconcile and optionally review only this batch's new custody orders."""
 from collections import Counter, defaultdict
 import time
 
 from .http import checked, read_get
 
 PATH = '/admin/custody/entrust/page-query'
+REVIEW_ACTIONS = {'none': '不審核', 'approve': '批量通過', 'reject': '批量拒絕'}
 
 
 class CustodyAudit:
@@ -103,3 +104,61 @@ class CustodyAudit:
             if time.monotonic() >= deadline:
                 raise TimeoutError('托管已提交，但後台單號查核逾時；不重送托管。')
             time.sleep(min(0.3, max(0, deadline - time.monotonic())))
+
+    def review(self, matches, action, stopped, checkpoint, timeout=15):
+        if action not in ('approve', 'reject'):
+            raise ValueError('請選擇批量通過或批量拒絕。')
+        records = [dict(record) for record in matches.values()]
+        ids = [row.get('id') for row in records]
+        if (self.watermark is None or not 1 <= len(records) <= 1000
+                or any(type(identifier) is not int or identifier <= self.watermark for identifier in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError('僅能審核本次新增且未重複的托管訂單。')
+        if any(not row.get('memberId') or row.get('signals') != 'panda'
+               or not isinstance(row.get('orderSerialId'), str) or not row['orderSerialId'].strip() for row in records):
+            raise ValueError('本次托管會員、口令或單號缺漏，停止審核。')
+        records.sort(key=lambda row: row['id'])
+        target = 'IN_CUSTODY' if action == 'approve' else 'REJECTED'
+        confirmed = '已通過' if action == 'approve' else '已拒絕'
+
+        def current(chunk, deadline):
+            wanted = {row['id']: row for row in chunk}
+            found = {row['id']: row for row in self.recent(deadline) if row['id'] in wanted}
+            if set(found) != set(wanted):
+                raise ValueError('審核前後查不到本次托管單，請人工確認。')
+            for identifier, expected in wanted.items():
+                actual = found[identifier]
+                if (str(actual.get('memberId')) != str(expected.get('memberId'))
+                        or actual.get('signals') != 'panda' or expected.get('signals') != 'panda'
+                        or actual.get('orderSerialId') != expected.get('orderSerialId')):
+                    raise ValueError('托管會員、口令或單號已變更，停止審核。')
+            return found
+
+        # Match the admin list's page size; checkpoint each chunk before and after its single write.
+        for offset in range(0, len(records), 200):
+            if stopped.is_set():
+                raise ValueError('已停止，未送出後續托管審核。')
+            chunk = records[offset:offset + 200]
+            identifiers = [row['id'] for row in chunk]
+            before = current(chunk, time.monotonic() + timeout)
+            if any(row.get('status') != 'APPLYING' for row in before.values()):
+                raise ValueError('托管單已非待審狀態，不重複審核。')
+            if stopped.is_set():
+                raise ValueError('已停止，尚未送出托管審核。')
+            checkpoint(identifiers, '提交中', 'APPLYING')
+            checked(self.api.post('/admin/custody/entrust/batch-' + action,
+                                  json={'entrustIds': identifiers}), REVIEW_ACTIONS[action])
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    after = current(chunk, deadline)
+                except TimeoutError:
+                    raise TimeoutError('托管審核結果查核逾時，不重送審核；請人工確認。') from None
+                if all(row.get('status') == target for row in after.values()):
+                    checkpoint(identifiers, confirmed, target)
+                    break
+                if any(row.get('status') not in ('APPLYING', target) for row in after.values()):
+                    raise ValueError('托管審核後狀態與所選操作不符，不重送審核。')
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('托管審核結果查核逾時，不重送審核；請人工確認。')
+                time.sleep(min(0.3, max(0, deadline - time.monotonic())))

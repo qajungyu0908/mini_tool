@@ -107,6 +107,6 @@ class AddressGuiTests(unittest.TestCase):
             self.assertIs(window.actions.itemAt(0).widget(), window.start)
             self.assertFalse(window.status.isHidden())
             window.project.setCurrentIndex(window.project.findData('exchange'))
-            self.assertEqual(window.task.count(), 5)
+            self.assertEqual(window.task.count(), 6)
         finally:
             window.close()

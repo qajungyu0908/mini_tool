@@ -176,6 +176,7 @@ class UpdateController(QObject):
         self.window.update_progress.setValue(0)
         self.window.update_progress.setFormat('下載更新：%p%')
         self.window.update_progress.show()
+        self.window.progress.hide()
         self.window.log.appendPlainText(f'[更新] 正在下載 v{release.version}，完成後自動解壓與檢查。')
         self.download_thread = DownloadThread(release, target, self.window)
         self.download_thread.progress.connect(self.download_progress)
@@ -204,6 +205,7 @@ class UpdateController(QObject):
             status, value = 'cancelled', '已取消下載更新。'
         thread.deleteLater()
         self.window.update_progress.hide()
+        self.window.progress.setVisible(self.window.project.currentData() != 'shared')
         self.set_installing(False)
         if status == 'ok':
             self.pending = value
