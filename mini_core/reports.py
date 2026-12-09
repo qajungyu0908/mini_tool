@@ -15,6 +15,7 @@ HEADINGS = {
     'wallet_balance_before': '充值前錢包餘額', 'wallet_balance_after': '充值後錢包餘額',
     'wallet_balance_expected': '預期錢包餘額', 'credited_amount': '入帳金額',
     'bonus_amount': '返利金額', 'transaction_id': '流水編號',
+    'token': '登入權杖', 'signals': '托管訊號', 'custody_order_id': '托管單編號',
 }
 TIMING_FIELDS = {'elapsed_seconds', 'registration_seconds', 'binding_seconds', 'deposit_seconds'}
 

@@ -83,7 +83,7 @@ class AdminClient:
 
     def registration_codes(self, account, *, deadline=None):
         """註冊前沒有會員ID，僅查本次隨機帳號的REGISTER場景。"""
-        assert re.fullmatch(r"qa(?:[0-9a-f]{6}|[0-9a-f]{8}|[0-9a-f]{16})@[^@\s]+|\d{7}", account), (
+        assert re.fullmatch(r"qa(?:[0-9a-f]{6}|[0-9a-f]{8}|[0-9a-f]{16})@[^@\s]+|\d{7}(?:\d{3})?", account), (
             "註冊驗證碼僅查詢案例產生的隨機帳號"
         )
         return self._query_content(

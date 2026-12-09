@@ -36,6 +36,7 @@ command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--win
            '--add-data', str(ocr_model) + ':ddddocr',
            '--hidden-import', 'worker', '--hidden-import', 'deposit_worker',
            '--hidden-import', 'hierarchy_worker', '--hidden-import', 'stock_worker',
+           '--hidden-import', 'custody_worker',
            '--collect-submodules', 'dns', '--copy-metadata', 'ddddocr',
            '--collect-binaries', 'onnxruntime',
            '--distpath', str(ROOT / 'release' / 'app'),

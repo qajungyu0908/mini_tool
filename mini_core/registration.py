@@ -67,7 +67,7 @@ class RegistrationService:
         with self.account_lock:
             while True:
                 account = (f'qa{uuid.uuid4().hex[:8]}@{self.domain}' if self.mode == 'email'
-                           else str(secrets.randbelow(8_000_000) + 2_000_000))
+                           else str(secrets.randbelow(8_000_000_000) + 2_000_000_000))
                 if account not in self.accounts:
                     self.accounts.add(account)
                     return account

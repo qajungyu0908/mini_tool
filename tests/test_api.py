@@ -160,7 +160,7 @@ class ApiTests(unittest.TestCase):
         payload = self.server.payloads[0]
         self.assertEqual(payload['phoneNumber'], account)
         self.assertEqual(payload['countryEnName'], 'Bahamas')
-        self.assertEqual(len(account), 7)
+        self.assertEqual(len(account), 10)
         self.assertNotIn('email', payload)
 
     def test_enabled_verification_uses_admin_api_and_passes_code_to_registration(self):
